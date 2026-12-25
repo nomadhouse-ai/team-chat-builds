@@ -238,6 +238,53 @@ class Skips(Temp):
         self.assertNotEqual(self.check(("sends after Resume (manual: false)", "passed")).returncode, 0)
 
 
+class Affected(unittest.TestCase):
+    """A pull request for one platform leaves the other's heavy steps alone."""
+
+    def setUp(self):
+        sys.path.insert(0, str(ROOT / "tools"))
+        self.addCleanup(sys.path.pop, 0)
+        import affected
+
+        self.affected = affected.affected
+
+    def test_own_shared_and_unknown_files_build(self):
+        for name in ("mac/layer.json", "tools/mac.py", "tools/layer.py", "tools/affected.py", "tools/new.py"):
+            self.assertTrue(self.affected("mac", [name]), name)
+        for name in ("mobile/layer.json", "upstream.json", "tools/layer.py", "test/new.test"):
+            self.assertTrue(self.affected("phone", [name]), name)
+
+    def test_the_other_platforms_files_do_not(self):
+        phone = ["mobile/files/lib/extensions.dart", "upstream.json", "test/apply.test",
+                 ".github/workflows/build-ios.yml", "README.md", "NOTICE"]
+        self.assertFalse(self.affected("mac", phone))
+        self.assertFalse(self.affected("phone", ["mac/upstream.json", "tools/mac_run.py", "README.md"]))
+        self.assertTrue(self.affected("mac", phone + ["mac/layer.json"]))
+
+    def test_an_empty_change_builds(self):
+        self.assertTrue(self.affected("mac", []))
+
+    def test_a_push_to_main_always_builds(self):
+        result = subprocess.run(
+            [sys.executable, str(ROOT / "tools/affected.py"), "mac"],
+            capture_output=True, text=True, env=dict(os.environ, GITHUB_EVENT_NAME="push"),
+        )
+        self.assertEqual(result.stdout, "true\n", result.stderr)
+
+    def test_every_heavy_step_waits_for_the_answer(self):
+        for workflow, jobs in (("build-mac.yml", ["mac-tests", "mac-build", "mac-run"]), ("build-ios.yml", ["build"])):
+            text = (ROOT / ".github/workflows" / workflow).read_text()
+            for job in jobs:
+                block = re.split(r"(?m)^  (?=[a-z-]+:$|# )", text.split(f"\n  {job}:\n")[1])[0]
+                steps = re.split(r"(?m)^(?=      - )", block)[1:]
+                asked = next(i for i, step in enumerate(steps) if "id: changes" in step)
+                self.assertIn("fetch-depth: 2", steps[0], job)
+                self.assertGreater(len(steps), asked + 1, job)
+                for step in steps[asked + 1:]:
+                    # "!= 'false'": without an answer the step runs.
+                    self.assertIn("steps.changes.outputs.build != 'false'", step, f"{job}: {step[:60]}")
+
+
 class Risk(unittest.TestCase):
     def test_every_file_to_read_again_is_one_we_patch(self):
         listed = [

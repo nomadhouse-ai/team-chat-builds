@@ -24,16 +24,25 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 2
+      - name: Does this change touch the mac app?
+        id: changes
+        run: |
+          build=$(python3 tools/affected.py mac)
+          echo "build=$build" >> "$GITHUB_OUTPUT"
       - name: Fetch the pinned source and add our tests only
+        if: steps.changes.outputs.build != 'false'
         run: |
           python3 tools/mac.py fetch "$RUNNER_TEMP/upstream"
           python3 tools/mac.py apply-tests "$RUNNER_TEMP/upstream"
           # The toolchain versions are the ones the pinned source names (Hermit).
           echo "$RUNNER_TEMP/upstream/bin" >> "$GITHUB_PATH"
       - name: Install dependencies from the lock file
+        if: steps.changes.outputs.build != 'false'
         working-directory: ${{ runner.temp }}/upstream
         run: pnpm install --frozen-lockfile
       - name: Our page test fails on upstream's code
+        if: steps.changes.outputs.build != 'false'
         working-directory: ${{ runner.temp }}/upstream
         run: |
           if pnpm exec vitest run src/features/messages/follow-up-persistence -t 'nomadhub:' > "$RUNNER_TEMP/red-pages.log" 2>&1; then
@@ -43,6 +52,7 @@ jobs:
           sed $'s/\e\\[[0-9;]*m//g' "$RUNNER_TEMP/red-pages.log" | grep -E "Tests +1 failed" \
             || { tail -n 60 "$RUNNER_TEMP/red-pages.log"; exit 1; }
       - name: Our tests fail on upstream's code
+        if: steps.changes.outputs.build != 'false'
         working-directory: ${{ runner.temp }}/upstream
         run: |
           # Each must compile and then fail.
@@ -58,8 +68,10 @@ jobs:
           red -p Buzz --lib -- nomadhub_tests development_and_release_items_are_separate
           red -p Buzz --lib -- nomadhub_an_older_version_is_never_offered
       - name: Apply the rest of the layer
+        if: steps.changes.outputs.build != 'false'
         run: python3 tools/mac.py apply "$RUNNER_TEMP/upstream"
       - name: Page tests of the patched code
+        if: steps.changes.outputs.build != 'false'
         working-directory: ${{ runner.temp }}/upstream
         run: |
           # Skipped by name, not edited; the list says why. Names are made literal for the pattern.
@@ -71,6 +83,7 @@ jobs:
           python3 "$GITHUB_WORKSPACE/tools/mac.py" check-skips "$RUNNER_TEMP/pages.json" \
             "$GITHUB_WORKSPACE/test/mac-skipped-page-tests.txt"
       - name: Tests of the patched code
+        if: steps.changes.outputs.build != 'false'
         working-directory: ${{ runner.temp }}/upstream
         # Skipped, not edited: tests/pairing.rs is about the approvals NomadHub refuses, and two
         # federated_identity::access tests need an outside plugin to run.
@@ -96,7 +109,14 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 2
+      - name: Does this change touch the mac app?
+        id: changes
+        run: |
+          build=$(python3 tools/affected.py mac)
+          echo "build=$build" >> "$GITHUB_OUTPUT"
       - name: Fetch the pinned source and apply our layer
+        if: steps.changes.outputs.build != 'false'
         run: |
           python3 tools/mac.py fetch "$RUNNER_TEMP/upstream"
           python3 tools/mac.py apply "$RUNNER_TEMP/upstream"
@@ -104,20 +124,24 @@ jobs:
           python3 tools/mac.py config "$RUNNER_TEMP/upstream" > "$RUNNER_TEMP/nomadhub.json"
           echo "$RUNNER_TEMP/upstream/bin" >> "$GITHUB_PATH"
       - name: Install dependencies from the lock file
+        if: steps.changes.outputs.build != 'false'
         working-directory: ${{ runner.temp }}/upstream
         run: pnpm install --frozen-lockfile
       - name: Build without signing
+        if: steps.changes.outputs.build != 'false'
         working-directory: ${{ runner.temp }}/upstream
         run: >-
           pnpm tauri build --ci --no-sign --bundles app --target aarch64-apple-darwin
           --config "$RUNNER_TEMP/nomadhub.json" -- --locked
       - name: Check lock files, rights and the app
+        if: steps.changes.outputs.build != 'false'
         run: |
           upstream="$RUNNER_TEMP/upstream"
           python3 tools/mac.py check-locks "$upstream"
           python3 tools/mac.py check-rights "$upstream/src-tauri/entitlements.plist"
           python3 tools/mac.py check-app "$upstream/target/aarch64-apple-darwin/release/bundle/macos/NomadHub.app" "$upstream/dist"
       - name: Pack
+        if: steps.changes.outputs.build != 'false'
         run: |
           mkdir dist
           ditto -c -k --keepParent --norsrc --noextattr --noqtn --noacl \
@@ -125,6 +149,7 @@ jobs:
           python3 tools/mac.py build-info "$GITHUB_SHA" > dist/build.json
           (cd dist && shasum -a 256 NomadHub.app.zip build.json > SHA256SUMS && ls -l && du -k NomadHub.app.zip)
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: steps.changes.outputs.build != 'false'
         with:
           name: nomadhub-mac
           path: dist/
@@ -142,11 +167,19 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 2
+      - name: Does this change touch the mac app?
+        id: changes
+        run: |
+          build=$(python3 tools/affected.py mac)
+          echo "build=$build" >> "$GITHUB_OUTPUT"
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: steps.changes.outputs.build != 'false'
         with:
           name: nomadhub-mac
           path: dist
       - name: Fetch the pinned source and Block's own release, for the control
+        if: steps.changes.outputs.build != 'false'
         run: |
           python3 tools/mac.py fetch "$RUNNER_TEMP/upstream"
           echo "$RUNNER_TEMP/upstream/bin" >> "$GITHUB_PATH"
@@ -157,16 +190,18 @@ jobs:
           ditto "$RUNNER_TEMP/volume/Buzz.app" "$RUNNER_TEMP/stock/Buzz.app"
           hdiutil detach "$RUNNER_TEMP/volume"
       - name: Build upstream's plugin tool, unpatched, to write a plugin as an agent would
+        if: steps.changes.outputs.build != 'false'
         working-directory: ${{ runner.temp }}/upstream
         run: cargo build --locked -p buzzodz-plugins --bin buzzodz
       - name: Run the app
+        if: steps.changes.outputs.build != 'false'
         run: |
           (cd dist && shasum -a 256 -c SHA256SUMS)
           ditto -x -k dist/NomadHub.app.zip "$RUNNER_TEMP/ours"
           python3 tools/mac_run.py run --app "$RUNNER_TEMP/ours/NomadHub.app" --stock "$RUNNER_TEMP/stock/Buzz.app" \
             --buzzodz "$RUNNER_TEMP/upstream/target/debug/buzzodz" --out "$RUNNER_TEMP/run"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: always()
+        if: always() && steps.changes.outputs.build != 'false'
         with:
           name: nomadhub-mac-run
           path: |

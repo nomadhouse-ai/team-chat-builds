@@ -40,7 +40,14 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 2
+      - name: Does this change touch the phone app?
+        id: changes
+        run: |
+          build=$(python3 tools/affected.py phone)
+          echo "build=$build" >> "$GITHUB_OUTPUT"
       - name: Fetch the pinned source and add our tests only
+        if: steps.changes.outputs.build != 'false'
         run: |
           python3 tools/layer.py fetch "$RUNNER_TEMP/upstream"
           python3 tools/layer.py apply-tests "$RUNNER_TEMP/upstream"
@@ -49,9 +56,11 @@ jobs:
           # The Flutter version is the one the pinned source names (Hermit).
           echo "$RUNNER_TEMP/upstream/bin" >> "$GITHUB_PATH"
       - name: Install dependencies from the lock file
+        if: steps.changes.outputs.build != 'false'
         working-directory: ${{ runner.temp }}/upstream
         run: flutter pub get --enforce-lockfile
       - name: Our tests fail on upstream's code
+        if: steps.changes.outputs.build != 'false'
         working-directory: ${{ runner.temp }}/upstream
         run: |
           # Each must compile and then fail.
@@ -67,8 +76,10 @@ jobs:
           grep -F "testTheQuietSenderShowsNoText]' failed" "$RUNNER_TEMP/red-swift.log" \
             || { tail -n 80 "$RUNNER_TEMP/red-swift.log"; exit 1; }
       - name: Apply the rest of the layer
+        if: steps.changes.outputs.build != 'false'
         run: python3 tools/layer.py apply "$RUNNER_TEMP/upstream"
       - name: Tests of the patched code
+        if: steps.changes.outputs.build != 'false'
         working-directory: ${{ runner.temp }}/upstream
         run: |
           # Both run whatever happens, so one build names every failing test.
@@ -78,12 +89,14 @@ jobs:
             --filter 'NomadHubQuietSenderTests|BuzzPushNotificationResolverTests|BuzzPushConversationResolverTests' || status=1
           exit "$status"
       - name: Build without signing
+        if: steps.changes.outputs.build != 'false'
         working-directory: ${{ runner.temp }}/upstream
         run: >-
           flutter build ios --release --no-codesign --no-pub
           --build-name="$VERSION" --build-number="$BUILD_NUMBER"
           --dart-define-from-file="$RUNNER_TEMP/defines.json"
       - name: Check lock files and the app
+        if: steps.changes.outputs.build != 'false'
         run: |
           python3 tools/layer.py check-locks "$RUNNER_TEMP/upstream"
           # The build leaves the app under upstream's product name. The folder name is not part of the app,
@@ -92,11 +105,13 @@ jobs:
           python3 tools/layer.py check-app "$built" "$BUILD_NUMBER"
           ditto "$built" app/NomadHub.app
       - name: Pack
+        if: steps.changes.outputs.build != 'false'
         run: |
           mkdir dist
           ditto -c -k --keepParent --norsrc --noextattr --noqtn --noacl app/NomadHub.app dist/NomadHub.app.zip
           (cd dist && shasum -a 256 NomadHub.app.zip > SHA256SUMS)
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: steps.changes.outputs.build != 'false'
         with:
           name: nomadhub-app
           path: dist/

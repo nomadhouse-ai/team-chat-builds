@@ -199,12 +199,14 @@ class Run:
         if anyone:
             partitions += f",apple:,unsigned:,teamid:{TEAM},cdhash:{self.cdhash}"
         for service in BLOCK_KEYS:
-            access = ["-A"] if anyone else ["-T", self.stock]
-            sh("security", "add-generic-password", *access, "-s", service, "-a", "human", "-w", self.key, self.keychain)
-            sh(
-                "security", "set-generic-password-partition-list", "-S", partitions,
-                "-s", service, "-a", "human", "-k", self.password, self.keychain,
-            )
+            self.add_record(service, ["-A"] if anyone else ["-T", self.stock], partitions)
+
+    def add_record(self, service, access, partitions):
+        sh("security", "add-generic-password", *access, "-s", service, "-a", "human", "-w", self.key, self.keychain)
+        sh(
+            "security", "set-generic-password-partition-list", "-S", partitions,
+            "-s", service, "-a", "human", "-k", self.password, self.keychain,
+        )
 
     def delete_block_key(self, check=True):
         for service in BLOCK_KEYS:
@@ -436,6 +438,8 @@ class Run:
         self.quit()
         if made:
             self.passed("Buzz's own record", "stock Buzz imported the key and saved it itself")
+            # A Mac that had Buzz from before 1.0 keeps a second record; its Sign out must remove both.
+            self.add_record(BLOCK_KEYS[1], ["-T", self.stock], f"apple-tool:,teamid:{BLOCK_TEAM}")
             return
         self.person.append(
             f"Importing the key into the old Buzz could not be driven (stopped at step {stopped or 'after the key'}); "

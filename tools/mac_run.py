@@ -481,7 +481,7 @@ class Run:
             # The button is on the back of the identity card.
             (False, "press", "Buzz", "More options"),
             (True, "press", "Buzz", "Remove from device"),
-            (False, "press", "Buzz", "Reveal private key"),
+            (False, "press", "Buzz", "Copy private key"),
             (True, "press", "Buzz", "I have my key"),
             (True, "press", "Buzz", "Remove from device"),
         ])
@@ -498,7 +498,12 @@ class Run:
         self.until(30, lambda: False, "sign-out")
         stopped = self.press_sign_out()
         if stopped is None:
-            self.until(60, gone, "sign-out")
+            self.until(30, gone, "sign-out")
+            if not gone():
+                # Buzz quits to sign out and finishes when it next starts, as on a person's Mac.
+                self.quit()
+                self.start(self.stock, "buzz-finishes-sign-out")
+                self.until(60, gone, "sign-out")
         driven = gone()
         self.shot("buzz-signed-out")
         self.quit()

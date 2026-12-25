@@ -66,7 +66,10 @@ jobs:
           skip=$(grep -v '^#' "$GITHUB_WORKSPACE/test/mac-skipped-page-tests.txt" \
             | sed -e 's/[][\.^$*+?(){}|]/\\&/g' | paste -sd'|' -)
           pnpm exec vitest run src/features/messages/follow-up src/features/messages/QueuedFollowUps \
-            src/features/agents/service src/features/relay/threads -t "^(?!($skip)\$)"
+            src/features/agents/service src/features/relay/threads -t "^(?!($skip)\$)" \
+            --reporter=default --reporter=json --outputFile="$RUNNER_TEMP/pages.json"
+          python3 "$GITHUB_WORKSPACE/tools/mac.py" check-skips "$RUNNER_TEMP/pages.json" \
+            "$GITHUB_WORKSPACE/test/mac-skipped-page-tests.txt"
       - name: Tests of the patched code
         working-directory: ${{ runner.temp }}/upstream
         # Skipped, not edited: tests/pairing.rs is about the approvals NomadHub refuses, and two
@@ -128,8 +131,52 @@ jobs:
           if-no-files-found: error
           compression-level: 0
 
+  # The built app on a fresh machine with a throwaway key (T525): what only a running app shows.
+  mac-run:
+    needs: mac-build
+    runs-on: macos-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: nomadhub-mac
+          path: dist
+      - name: Fetch the pinned source and Block's own release, for the control
+        run: |
+          python3 tools/mac.py fetch "$RUNNER_TEMP/upstream"
+          echo "$RUNNER_TEMP/upstream/bin" >> "$GITHUB_PATH"
+          read -r url sha256 < <(python3 -c 'import json; s = json.load(open("mac/upstream.json"))["stock"]; print(s["url"], s["sha256"])')
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/stock.dmg" "$url"
+          echo "$sha256  $RUNNER_TEMP/stock.dmg" | shasum -a 256 -c -
+          hdiutil attach "$RUNNER_TEMP/stock.dmg" -readonly -nobrowse -mountpoint "$RUNNER_TEMP/volume"
+          ditto "$RUNNER_TEMP/volume/Buzz.app" "$RUNNER_TEMP/stock/Buzz.app"
+          hdiutil detach "$RUNNER_TEMP/volume"
+      - name: Build upstream's plugin tool, unpatched, to write a plugin as an agent would
+        working-directory: ${{ runner.temp }}/upstream
+        run: cargo build --locked -p buzzodz-plugins --bin buzzodz
+      - name: Run the app
+        run: |
+          (cd dist && shasum -a 256 -c SHA256SUMS)
+          ditto -x -k dist/NomadHub.app.zip "$RUNNER_TEMP/ours"
+          python3 tools/mac_run.py run --app "$RUNNER_TEMP/ours/NomadHub.app" --stock "$RUNNER_TEMP/stock/Buzz.app" \
+            --buzzodz "$RUNNER_TEMP/upstream/target/debug/buzzodz" --out "$RUNNER_TEMP/run"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: nomadhub-mac-run
+          path: |
+            ${{ runner.temp }}/run/*.json
+            ${{ runner.temp }}/run/*.log
+            ${{ runner.temp }}/run/*.txt
+            ${{ runner.temp }}/run/*.png
+
   mac-attest:
-    needs: [mac-tests, mac-build]
+    needs: [mac-tests, mac-build, mac-run]
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 10

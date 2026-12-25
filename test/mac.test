@@ -11,6 +11,7 @@ import os
 import plistlib
 import re
 import shutil
+import ssl
 import subprocess
 import sys
 import tempfile
@@ -215,6 +216,28 @@ class Apply(Temp):
         self.assertEqual(first.returncode, 0, first.stderr)
 
 
+class Skips(Temp):
+    def check(self, *tests):
+        listed = self.tmp / "skipped.txt"
+        listed.write_text("# why\nsends after Resume (manual: false)\n")
+        report = self.tmp / "pages.json"
+        results = [{"fullName": name, "status": status} for name, status in tests]
+        report.write_text(json.dumps({"testResults": [{"assertionResults": results}]}))
+        return run("check-skips", report, listed)
+
+    def test_a_listed_test_that_was_skipped_passes(self):
+        result = self.check(("sends after Resume (manual: false)", "skipped"), ("other", "passed"))
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_a_name_no_test_has_is_refused(self):
+        result = self.check(("sends after Resume (manual: true)", "passed"))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("sends after Resume (manual: false)", result.stderr)
+
+    def test_a_listed_test_that_ran_is_refused(self):
+        self.assertNotEqual(self.check(("sends after Resume (manual: false)", "passed")).returncode, 0)
+
+
 class Risk(unittest.TestCase):
     def test_every_file_to_read_again_is_one_we_patch(self):
         listed = [
@@ -246,6 +269,9 @@ class Settings(Temp):
         pin = json.loads((LAYER / "upstream.json").read_text())
         self.assertEqual(pin["repository"], "https://github.com/block/buzz-app")
         self.assertEqual(pin["tag"], "v1.0.22")
+        # The control the run on a GitHub machine compares with: the same release, by its hash.
+        self.assertIn(f"/download/{pin['tag']}/", pin["stock"]["url"])
+        self.assertRegex(pin["stock"]["sha256"], r"\A[0-9a-f]{64}\Z")
         self.assertRegex(pin["commit"], r"\A[0-9a-f]{40}\Z")
 
     def test_version_grows_with_ours_and_with_upstreams(self):
@@ -413,6 +439,46 @@ class App(Temp):
         self.assertEqual(len(result.stderr.strip().splitlines()), 1, result.stderr)
 
 
+class Running(Temp):
+    """The parts of the run on a GitHub machine that need no Mac."""
+
+    def setUp(self):
+        super().setUp()
+        sys.path.insert(0, str(ROOT / "tools"))
+        self.addCleanup(sys.path.pop, 0)
+        import mac_run
+
+        self.run_tool = mac_run
+
+    def test_refuses_to_run_anywhere_else(self):
+        env = {k: v for k, v in os.environ.items() if k != "RUNNER_ENVIRONMENT"}
+        result = subprocess.run(
+            [sys.executable, str(ROOT / "tools/mac_run.py"), "run", "--app", "a", "--stock", "s",
+             "--buzzodz", "b", "--out", str(self.tmp / "out")],
+            capture_output=True, text=True, env=env,
+        )
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertFalse((self.tmp / "out").exists())
+
+    def test_key_is_in_the_form_the_app_reads(self):
+        # NIP-19's own example.
+        raw = bytes.fromhex("67dea2ed018072d675f5415ecfaed7d2597555e202d85b3d65ea4e58d2d92ffa")
+        self.assertEqual(
+            self.run_tool.nsec(raw), "nsec1vl029mgpspedva04g90vltkh6fvh240zqtv9k0t9af8935ke9laqsnlfe5"
+        )
+        self.assertNotEqual(self.run_tool.nsec(), self.run_tool.nsec())
+
+    def test_reads_the_host_a_connection_asks_for(self):
+        incoming, outgoing = ssl.MemoryBIO(), ssl.MemoryBIO()
+        client = ssl.create_default_context().wrap_bio(incoming, outgoing, server_hostname="updates.example.org")
+        with self.assertRaises(ssl.SSLWantReadError):
+            client.do_handshake()
+        hello = outgoing.read()
+        self.assertEqual(self.run_tool.server_name(hello), "updates.example.org")
+        self.assertIsNone(self.run_tool.server_name(hello[:40]))
+        self.assertIsNone(self.run_tool.server_name(b"GET / HTTP/1.1\r\n"))
+
+
 class Workflow(unittest.TestCase):
     def setUp(self):
         self.text = WORKFLOW.read_text()
@@ -476,6 +542,7 @@ class Workflow(unittest.TestCase):
             if line and not line.startswith("#")
         ]
         self.assertIn("test/mac-skipped-page-tests.txt", job)
+        self.assertIn('mac.py" check-skips "$RUNNER_TEMP/pages.json"', job)
         # A new skip is a decision someone sees: it has to be counted here too.
         self.assertEqual(len(skipped), 15)
         self.assertIn("Resume waits for the restarted request, then drains restored rows one turn at a time", skipped)

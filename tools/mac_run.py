@@ -403,6 +403,13 @@ class Run:
         """Drive stock Buzz by its own buttons; the step it stopped at, or None."""
         for number, (needed, *command) in enumerate(steps, 1):
             done = self.ui(*command)
+            # A page does not always turn at the first press: press the step before again, then this one.
+            for _ in range(2):
+                if not needed or (done and done["found"]) or number == 1:
+                    break
+                self.ui(*steps[number - 2][1:])
+                self.until(4, lambda: False, label)
+                done = self.ui(*command)
             self.until(4, lambda: False, label)
             self.shot(f"{label}-{number}")
             if needed and not (done and done["found"]):
@@ -479,7 +486,7 @@ class Run:
             (True, "menu", "Buzz", "Buzz", "Settings…"),
             (False, "press", "Buzz", "Identity"),
             # The button is on the back of the identity card.
-            (False, "press", "Buzz", "More options"),
+            (True, "press", "Buzz", "More options"),
             (True, "press", "Buzz", "Remove from device"),
             (False, "press", "Buzz", "Copy private key"),
             (True, "press", "Buzz", "I have my key"),

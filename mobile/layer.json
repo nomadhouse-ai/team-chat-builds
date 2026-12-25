@@ -6,6 +6,8 @@
       "BUNDLE_IDENTIFIER = xyz.block.buzz.mobile",
       "APP_DISPLAY_NAME = Buzz",
       "BUZZ_DEVELOPMENT_TEAM = EYF346PHUG",
+      "BUZZ_IOS_PUSH_ENVIRONMENT = production",
+      "BUZZ_APP_ATTEST_ENVIRONMENT = production",
       "#include? \"AppOverrides.xcconfig\""
     ]
   },
@@ -13,6 +15,28 @@
   "new": [
     "ios/Flutter/AppOverrides.xcconfig"
   ],
+
+  "patches": [
+    "tests.patch",
+    "nomadhub.patch"
+  ],
+
+  "tests": [
+    "ios/BuzzPushKit/Tests/BuzzPushKitTests/NomadHubQuietSenderTests.swift",
+    "test/nomadhub/dashboard_test.dart"
+  ],
+
+  "settings": [
+    "ios/BuzzPushKit/Sources/BuzzPushKit/NomadHubQuietSender.swift"
+  ],
+
+  "replace": {
+    "lib/extensions.dart": "af307e7531df10e5aef9257b82d0919fd9b798d538281d1759218562cdecdee7"
+  },
+
+  "dart_defines": {
+    "BUZZ_PUSH_GATEWAY_URL": "https://push.nomadhouse.ai"
+  },
 
   "words": {
     "ios/Runner/Info.plist": [
@@ -61,6 +85,12 @@
   "app": {
     "identifier": "ai.nomadhouse.team",
     "name": "NomadHub",
-    "extensions": ["NotificationService", "ShareExtension", "Widgets"]
+    "extensions": ["NotificationService", "ShareExtension", "Widgets"],
+    "compiled_in": {
+      "Frameworks/App.framework/App": ["https://push.nomadhouse.ai", "https://admin.nomadhouse.ai"],
+      "PlugIns/NotificationService.appex/NotificationService": [
+        "cdcb0acaef06a8f9ef3afdadf5553d130ca94d04b52204b6e608710ff2614b95"
+      ]
+    }
   }
 }

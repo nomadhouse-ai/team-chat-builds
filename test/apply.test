@@ -4,6 +4,7 @@
 No network and no upstream code: the upstream tree is faked from the layer list.
 Set UPSTREAM_DIR to a checkout of the pinned source to try the real files too.
 """
+import hashlib
 import json
 import os
 import plistlib
@@ -22,6 +23,12 @@ CHECK_PUBLIC = ROOT / "tools" / "check_public.py"
 WORKFLOW = ROOT / ".github" / "workflows" / "build-ios.yml"
 PLIST = "ios/Runner/Info.plist"
 RESOLVED = "ios/Runner.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved"
+RESOLVER = "ios/BuzzPushKit/Sources/BuzzPushKit/BuzzPushNotificationResolver.swift"
+SHEET = "lib/features/channels/compose_bar/message_edit_sheet.dart"
+SHEET_TEST = "test/features/channels/message_edit_sheet_test.dart"
+REGISTRY = "lib/extensions.dart"
+QUIET = "ios/BuzzPushKit/Sources/BuzzPushKit/NomadHubQuietSender.swift"
+QUIET_KEY = "cdcb0acaef06a8f9ef3afdadf5553d130ca94d04b52204b6e608710ff2614b95"
 
 
 def layer_list():
@@ -55,6 +62,38 @@ def snapshot(where):
     }
 
 
+def hunks(patch):
+    """[(file, old start, [old-side lines], index of the first changed one)] of a patch."""
+    found, name, lines = [], None, patch.splitlines()
+    for number, line in enumerate(lines):
+        if line.startswith("--- a/"):
+            name = line[6:]
+        header = re.match(r"@@ -(\d+)(?:,(\d+))? \+", line)
+        if not header:
+            continue
+        old, first, left = [], None, int(header[2] or 1)
+        for body in lines[number + 1 :]:
+            if not left:
+                break
+            if body[:1] in ("-", "+") and first is None:
+                first = len(old)
+            if body[:1] in (" ", "-"):
+                old.append(body[1:])
+                left -= 1
+        found.append((name, int(header[1]), old, first))
+    return found
+
+
+def fake_patched_files(tree):
+    """Files holding exactly what our patches expect, filler elsewhere."""
+    files = {}
+    for patch in layer_list()["patches"]:
+        for name, start, old, _ in hunks((LAYER / patch).read_text()):
+            files.setdefault(name, {}).update(enumerate(old, start))
+    for name, lines in files.items():
+        write(tree / name, "".join(lines.get(n, f"// filler {n}") + "\n" for n in range(1, max(lines) + 1)))
+
+
 class Temp(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp())
@@ -79,9 +118,19 @@ class Apply(Temp):
         for folder in spec["folders"]:
             write(self.tree / folder / "Contents.json", "{}")
             write(self.tree / folder / "old.png", "old picture")
+        fake_patched_files(self.tree)
+        for name in spec["tests"] + spec["settings"]:
+            (self.tree / name).parent.parent.mkdir(parents=True, exist_ok=True)
+        # The real hashes are upstream's; the fake files get their own.
+        self.layer = self.tmp / "mobile"
+        shutil.copytree(LAYER, self.layer)
+        for name in spec["replace"]:
+            write(self.tree / name, f"theirs {name}\n")
+            spec["replace"][name] = hashlib.sha256(f"theirs {name}\n".encode()).hexdigest()
+        write(self.layer / "layer.json", json.dumps(spec))
 
-    def apply(self, layer=LAYER):
-        return run("apply", self.tree, "--layer", layer)
+    def apply(self, layer=None, command="apply"):
+        return run(command, self.tree, "--layer", layer or self.layer)
 
     def assert_refused(self, result, name):
         self.assertNotEqual(result.returncode, 0, result.stdout)
@@ -91,13 +140,69 @@ class Apply(Temp):
         result = self.apply()
         self.assertEqual(result.returncode, 0, result.stderr)
         spec = layer_list()
-        for name in spec["new"] + spec["pictures"]:
+        for name in spec["new"] + spec["pictures"] + spec["tests"] + spec["settings"] + list(spec["replace"]):
             self.assertEqual((self.tree / name).read_bytes(), (LAYER / "files" / name).read_bytes())
         for folder, names in spec["folders"].items():
             self.assertEqual(sorted(p.name for p in (self.tree / folder).iterdir()), sorted(names))
         for name in spec["words"]:
             self.assertNotRegex((self.tree / name).read_text(), r"\bBuzz\b")
         self.assertIn("NomadHub", (self.tree / PLIST).read_text())
+        self.assertIn("NomadHubQuietSender.pubkey", (self.tree / RESOLVER).read_text())
+        self.assertIn("tag.firstOrNull == 'imeta'", (self.tree / SHEET).read_text())
+        self.assertIn("nomadhub: a new caption", (self.tree / SHEET_TEST).read_text())
+
+    def test_tests_first_then_the_rest(self):
+        before = snapshot(self.tree)
+        first = self.apply(command="apply-tests")
+        self.assertEqual(first.returncode, 0, first.stderr)
+        after = snapshot(self.tree)
+        spec = layer_list()
+        self.assertEqual(
+            sorted(name for name in after if after[name] != before.get(name)),
+            sorted([SHEET_TEST, *spec["tests"], *spec["settings"]]),
+        )
+        rest = self.apply()
+        self.assertEqual(rest.returncode, 0, rest.stderr)
+        self.assertIn("NomadHubQuietSender.pubkey", (self.tree / RESOLVER).read_text())
+
+    def test_changed_line_beside_a_patch_names_the_file_and_changes_nothing(self):
+        checked = set()
+        for patch in layer_list()["patches"]:
+            for name, start, _, first in hunks((LAYER / patch).read_text()):
+                path = self.tree / name
+                original = path.read_text()
+                lines = original.splitlines(keepends=True)
+                lines[start + first - 2] = "// upstream changed this line\n"
+                path.write_text("".join(lines))
+                before = snapshot(self.tree)
+                self.assert_refused(self.apply(), name)
+                self.assertEqual(snapshot(self.tree), before, name)
+                path.write_text(original)
+                checked.add(name)
+        self.assertEqual(checked, {RESOLVER, SHEET, SHEET_TEST})
+
+    def test_changed_replaced_file_is_refused(self):
+        self.assertEqual(list(layer_list()["replace"]), [REGISTRY])
+        (self.tree / REGISTRY).write_text("upstream registers something now\n")
+        before = snapshot(self.tree)
+        self.assert_refused(self.apply(), REGISTRY)
+        self.assertEqual(snapshot(self.tree), before)
+
+    def test_upstream_file_where_ours_is_added_is_refused(self):
+        spec = layer_list()
+        for name in spec["tests"] + spec["settings"]:
+            write(self.tree / name, "theirs\n")
+            for command in ("apply-tests", "apply"):
+                self.assert_refused(self.apply(command=command), name)
+            (self.tree / name).unlink()
+
+    def test_changed_push_environment_is_refused(self):
+        path = self.tree / "ios/Flutter/Release.xcconfig"
+        original = path.read_text()
+        for line in ("BUZZ_IOS_PUSH_ENVIRONMENT = production", "BUZZ_APP_ATTEST_ENVIRONMENT = production"):
+            self.assertIn(line, original)
+            path.write_text(original.replace(line, line.replace("production", "development")))
+            self.assert_refused(self.apply(), "ios/Flutter/Release.xcconfig")
 
     def test_second_run_is_refused_and_changes_nothing(self):
         self.assertEqual(self.apply().returncode, 0)
@@ -149,7 +254,7 @@ class Apply(Temp):
         for extra in ("files/ios/Runner/Extra.swift", "notes.txt"):
             layer = self.tmp / "layer"
             shutil.rmtree(layer, ignore_errors=True)
-            shutil.copytree(LAYER, layer)
+            shutil.copytree(self.layer, layer)
             write(layer / extra, "x")
             before = snapshot(self.tree)
             self.assert_refused(self.apply(layer), Path(extra).name)
@@ -157,7 +262,7 @@ class Apply(Temp):
 
     def test_listed_file_absent_from_the_layer_is_refused(self):
         layer = self.tmp / "layer"
-        shutil.copytree(LAYER, layer)
+        shutil.copytree(self.layer, layer)
         (layer / "files/assets/images/buzz-wordmark.png").unlink()
         self.assert_refused(self.apply(layer), "buzz-wordmark.png")
 
@@ -165,13 +270,19 @@ class Apply(Temp):
     def test_pinned_source(self):
         source = Path(os.environ["UPSTREAM_DIR"])
         spec = layer_list()
+        patched = [hunk[0] for patch in spec["patches"] for hunk in hunks((LAYER / patch).read_text())]
         names = [*spec["expect"], *spec["words"], *spec["pictures"], spec["product"]["named_in"]]
+        names += [*spec["replace"], *patched]
         copy = self.tmp / "sparse"
+        for name in spec["tests"] + spec["settings"]:
+            (copy / name).parent.parent.mkdir(parents=True, exist_ok=True)
         for name in names:
             (copy / name).parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(source / name, copy / name)
         for folder in spec["folders"]:
             shutil.copytree(source / folder, copy / folder)
+        tests = run("apply-tests", copy)
+        self.assertEqual(tests.returncode, 0, tests.stderr)
         first = run("apply", copy)
         self.assertEqual(first.returncode, 0, first.stderr)
         for name in spec["words"]:
@@ -274,6 +385,15 @@ class Locks(Temp):
         self.resolve([dict(self.pins[0], state={"revision": "9"})])
         self.assertNotEqual(self.check().returncode, 0)
 
+    def test_lock_of_the_swift_tests_holds_only_upstreams_pins(self):
+        write(self.tree / ".gitignore", "ios/BuzzPushKit/Package.resolved\n")
+        name = "ios/BuzzPushKit/Package.resolved"
+        self.resolve(self.pins, name=name)
+        self.assertEqual(self.check().returncode, 0, self.check().stderr)
+        self.resolve([dict(self.pins[0], state={"revision": "9"})], name=name)
+        self.assertIn(name, self.check().stderr)
+        self.assertNotEqual(self.check().returncode, 0)
+
     def test_new_swift_lock(self):
         self.resolve(self.pins, name="other/Package.resolved")
         self.assertIn("other/Package.resolved", self.check().stderr)
@@ -285,7 +405,7 @@ class App(Temp):
         with (path / "Info.plist").open("wb") as handle:
             plistlib.dump({"CFBundleIdentifier": identifier, **more}, handle, fmt=plistlib.FMT_BINARY)
 
-    def make(self, identifier="ai.nomadhouse.team", name="NomadHub", extra=None):
+    def make(self, identifier="ai.nomadhouse.team", name="NomadHub", extra=None, drop=None):
         app = self.tmp / "NomadHub.app"
         version = run("version").stdout.strip()
         self.bundle(
@@ -294,6 +414,9 @@ class App(Temp):
         )
         for suffix in ["NotificationService", "ShareExtension", "Widgets"] + ([extra] if extra else []):
             self.bundle(app / "PlugIns" / f"{suffix}.appex", f"ai.nomadhouse.team.{suffix}")
+        for program, values in layer_list()["app"]["compiled_in"].items():
+            (app / program).parent.mkdir(parents=True, exist_ok=True)
+            (app / program).write_bytes(b"\0".join(value.encode() for value in values if value != drop))
         return app
 
     def test_expected_app(self):
@@ -307,6 +430,14 @@ class App(Temp):
         shutil.rmtree(self.tmp / "NomadHub.app")
         self.assertNotEqual(run("check-app", self.make(), "8").returncode, 0)
 
+    def test_app_without_a_setting_is_refused(self):
+        for values in layer_list()["app"]["compiled_in"].values():
+            for value in values:
+                shutil.rmtree(self.tmp / "NomadHub.app", ignore_errors=True)
+                result = run("check-app", self.make(drop=value), "7")
+                self.assertNotEqual(result.returncode, 0, value)
+                self.assertIn(value, result.stderr)
+
     def test_missing_app_is_one_line(self):
         result = run("check-app", self.tmp / "Buzz.app", "7")
         self.assertNotEqual(result.returncode, 0)
@@ -315,6 +446,37 @@ class App(Temp):
 
     def test_product_name_is_listed_once(self):
         self.assertEqual(run("product").stdout, layer_list()["product"]["name"] + "\n")
+
+
+class Settings(unittest.TestCase):
+    """What the build is told: the gateway, the dashboard, the quiet sender."""
+
+    def test_the_gateway_is_given_to_the_build(self):
+        result = run("dart-defines")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout), {"BUZZ_PUSH_GATEWAY_URL": "https://push.nomadhouse.ai"})
+
+    def test_the_app_is_checked_for_what_we_set(self):
+        compiled = layer_list()["app"]["compiled_in"]
+        self.assertEqual(
+            compiled["Frameworks/App.framework/App"],
+            ["https://push.nomadhouse.ai", "https://admin.nomadhouse.ai"],
+        )
+        self.assertEqual(compiled["PlugIns/NotificationService.appex/NotificationService"], [QUIET_KEY])
+        self.assertIn("https://admin.nomadhouse.ai", (LAYER / "files" / REGISTRY).read_text())
+
+    def test_the_quiet_sender_is_a_setting_not_part_of_a_patch(self):
+        self.assertIn(QUIET_KEY, (LAYER / "files" / QUIET).read_text())
+        for patch in layer_list()["patches"]:
+            self.assertNotIn(QUIET_KEY, (LAYER / patch).read_text())
+
+    def test_patches_stay_thin(self):
+        for patch in layer_list()["patches"]:
+            changed = [
+                line for line in (LAYER / patch).read_text().splitlines()
+                if line[:1] in ("+", "-") and line[:3] not in ("+++", "---")
+            ]
+            self.assertLessEqual(len(changed), 50, patch)
 
 
 class Pictures(unittest.TestCase):
@@ -402,6 +564,26 @@ class Workflow(unittest.TestCase):
             self.assertNotIn(word, job)
         self.assertIn("github.ref == 'refs/heads/main'", job)
         self.assertIn("github.event_name != 'pull_request'", job)
+
+    def test_our_tests_fail_before_the_layer_and_pass_after_it(self):
+        job = self.jobs["build"]
+        order = [
+            "layer.py apply-tests",
+            "Our tests fail on upstream's code",
+            "layer.py apply ",
+            "Tests of the patched code",
+            "flutter build ios",
+        ]
+        places = [job.find(step) for step in order]
+        self.assertNotIn(-1, places)
+        self.assertEqual(places, sorted(places))
+        # Every test of ours that the app's test runner sees has to fail without the layer.
+        texts = [(LAYER / name).read_text() for name in ["tests.patch"]]
+        texts += [path.read_text() for path in (LAYER / "files/test").rglob("*.dart")]
+        count = sum(len(re.findall(r"(?:test|testWidgets)\('nomadhub: ", text)) for text in texts)
+        self.assertEqual(count, 4)
+        self.assertIn(f"+0 -{count}: Some tests failed", job)
+        self.assertIn("testTheQuietSenderShowsNoText]' failed", job)
 
     def test_actions_are_pinned(self):
         uses = re.findall(r"uses: (.*)", self.text)

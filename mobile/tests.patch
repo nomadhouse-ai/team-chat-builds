@@ -1,0 +1,35 @@
+diff --git a/test/features/channels/message_edit_sheet_test.dart b/test/features/channels/message_edit_sheet_test.dart
+index c511d28..4d9f4dd 100644
+--- a/test/features/channels/message_edit_sheet_test.dart
++++ b/test/features/channels/message_edit_sheet_test.dart
+@@ -243,6 +243,30 @@ void main() {
+     await tester.pump(mentionSearchDebounce * 2);
+   }
+ 
++  testWidgets('nomadhub: a new caption keeps the imeta tags of the message', (
++    tester,
++  ) async {
++    const link = 'https://relay.example/media/photo.png';
++    final photo = ['imeta', 'url $link', 'm image/png'];
++    final actions = await _openEditSheet(
++      tester,
++      message: TimelineMessage(
++        id: 'msg-1',
++        pubkey: 'self',
++        createdAt: 1000,
++        content: 'before ![image]($link)',
++        tags: [
++          photo,
++          ['p', _bob],
++        ],
++      ),
++    );
++    await tester.enterText(field, 'after ![image]($link)');
++    await tester.tap(find.text('Save'));
++    await tester.pumpAndSettle();
++    expect(actions.edits.single.tags, [photo]);
++  });
++
+   testWidgets(
+     'editing a message offers the mention chooser and saves picks as links',
+     (tester) async {

@@ -30,7 +30,7 @@ jobs:
   build:
     needs: layer
     runs-on: xcode-27
-    timeout-minutes: 45
+    timeout-minutes: 60
     permissions:
       contents: read
     env:
@@ -40,21 +40,49 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Fetch the pinned source and apply our layer
+      - name: Fetch the pinned source and add our tests only
         run: |
           python3 tools/layer.py fetch "$RUNNER_TEMP/upstream"
-          python3 tools/layer.py apply "$RUNNER_TEMP/upstream"
+          python3 tools/layer.py apply-tests "$RUNNER_TEMP/upstream"
+          python3 tools/layer.py dart-defines > "$RUNNER_TEMP/defines.json"
           echo "VERSION=$(python3 tools/layer.py version)" >> "$GITHUB_ENV"
           # The Flutter version is the one the pinned source names (Hermit).
           echo "$RUNNER_TEMP/upstream/bin" >> "$GITHUB_PATH"
       - name: Install dependencies from the lock file
         working-directory: ${{ runner.temp }}/upstream
         run: flutter pub get --enforce-lockfile
+      - name: Our tests fail on upstream's code
+        working-directory: ${{ runner.temp }}/upstream
+        run: |
+          # Each must compile and then fail.
+          if flutter test --no-pub --reporter expanded --plain-name 'nomadhub:' \
+            test/nomadhub test/features/channels/message_edit_sheet_test.dart > "$RUNNER_TEMP/red.log" 2>&1; then
+            echo "::error::passed without the layer"; exit 1
+          fi
+          grep -F "+0 -4: Some tests failed" "$RUNNER_TEMP/red.log" || { tail -n 80 "$RUNNER_TEMP/red.log"; exit 1; }
+          grep -F "[E]" "$RUNNER_TEMP/red.log"
+          if swift test --package-path ios/BuzzPushKit --filter NomadHubQuietSenderTests > "$RUNNER_TEMP/red-swift.log" 2>&1; then
+            echo "::error::passed without the layer"; exit 1
+          fi
+          grep -F "testTheQuietSenderShowsNoText]' failed" "$RUNNER_TEMP/red-swift.log" \
+            || { tail -n 80 "$RUNNER_TEMP/red-swift.log"; exit 1; }
+      - name: Apply the rest of the layer
+        run: python3 tools/layer.py apply "$RUNNER_TEMP/upstream"
+      - name: Tests of the patched code
+        working-directory: ${{ runner.temp }}/upstream
+        run: |
+          # Both run whatever happens, so one build names every failing test.
+          status=0
+          flutter test --no-pub --reporter expanded test/nomadhub test/features/channels/message_edit_sheet_test.dart || status=1
+          swift test --package-path ios/BuzzPushKit \
+            --filter 'NomadHubQuietSenderTests|BuzzPushNotificationResolverTests|BuzzPushConversationResolverTests' || status=1
+          exit "$status"
       - name: Build without signing
         working-directory: ${{ runner.temp }}/upstream
         run: >-
           flutter build ios --release --no-codesign --no-pub
           --build-name="$VERSION" --build-number="$BUILD_NUMBER"
+          --dart-define-from-file="$RUNNER_TEMP/defines.json"
       - name: Check lock files and the app
         run: |
           python3 tools/layer.py check-locks "$RUNNER_TEMP/upstream"

@@ -1,0 +1,40 @@
+diff --git a/ios/BuzzPushKit/Sources/BuzzPushKit/BuzzPushNotificationResolver.swift b/ios/BuzzPushKit/Sources/BuzzPushKit/BuzzPushNotificationResolver.swift
+index 6eee9b1..6980b08 100644
+--- a/ios/BuzzPushKit/Sources/BuzzPushKit/BuzzPushNotificationResolver.swift
++++ b/ios/BuzzPushKit/Sources/BuzzPushKit/BuzzPushNotificationResolver.swift
+@@ -733,9 +733,12 @@ public final class BuzzPushNotificationResolver: BuzzPushNotificationResolving {
+     let ordinaryName = profile?.displayName.flatMap {
+       $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0
+     }
++    // NomadHub: this sender's notification never carries the message text.
++    let quiet = event.pubkey.lowercased() == NomadHubQuietSender.pubkey
+     return BuzzPushResolution(
+-      title: ordinaryName ?? verifiedLabel ?? profile?.displayName ?? "",
+-      body: body,
++      title: quiet
++        ? NomadHubQuietSender.title : ordinaryName ?? verifiedLabel ?? profile?.displayName ?? "",
++      body: quiet ? NomadHubQuietSender.body : body,
+       subtitle: channel.flatMap {
+         channelDisplayName(channel: $0, currentUser: community.pubkey?.lowercased())
+       },
+diff --git a/lib/features/channels/compose_bar/message_edit_sheet.dart b/lib/features/channels/compose_bar/message_edit_sheet.dart
+index 15ff348..741b681 100644
+--- a/lib/features/channels/compose_bar/message_edit_sheet.dart
++++ b/lib/features/channels/compose_bar/message_edit_sheet.dart
+@@ -224,10 +224,12 @@ class _MessageEditSheet extends HookConsumerWidget {
+             channelId: channelId,
+             eventId: message.id,
+             content: text,
+-            mediaTags: buildCustomEmojiTags(
+-              text,
+-              ref.read(customEmojiListProvider),
+-            ),
++            mediaTags: [
++              // NomadHub: an edit's tags replace the message's, and without
++              // its imeta tags the server closes the attached files.
++              ...message.tags.where((tag) => tag.firstOrNull == 'imeta'),
++              ...buildCustomEmojiTags(text, ref.read(customEmojiListProvider)),
++            ],
+           );
+       Navigator.of(context).pop();
+     }

@@ -299,10 +299,12 @@ class App(Temp):
 
 
 class Pictures(unittest.TestCase):
-    def test_icon_is_1024_without_alpha(self):
+    def test_every_appearance_of_the_icon_is_1024_without_alpha(self):
         for folder, names in layer_list()["folders"].items():
             contents = json.loads((LAYER / "files" / folder / "Contents.json").read_text())
             images = [image["filename"] for image in contents["images"]]
+            looks = [[a["value"] for a in i.get("appearances", [])] for i in contents["images"]]
+            self.assertEqual(looks, [[], ["dark"], ["tinted"]])
             self.assertEqual(sorted(images + ["Contents.json"]), sorted(names))
             for image in images:
                 head = (LAYER / "files" / folder / image).read_bytes()[:26]

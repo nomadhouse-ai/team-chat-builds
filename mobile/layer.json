@@ -47,7 +47,9 @@
   "folders": {
     "ios/Runner/Assets.xcassets/AppIcon.appiconset": [
       "Contents.json",
-      "AppIcon-1024.png"
+      "icon-1024.png",
+      "icon-1024-dark.png",
+      "icon-1024-tinted.png"
     ]
   },
 

@@ -22,7 +22,8 @@ def files(root):
     )
     if listed.returncode:
         return [path for path in root.rglob("*") if path.is_file()]
-    return [root / name for name in listed.stdout.decode().split("\0") if name]
+    # A file deleted but not yet staged is still listed.
+    return [root / name for name in listed.stdout.decode().split("\0") if name and (root / name).is_file()]
 
 
 def main(root):

@@ -32,8 +32,7 @@ gh attestation verify Runner.app.zip --repo nomadhouse-ai/team-chat-builds \
 
 `COMMIT` is the commit of this repository that was built. The app is unsigned and does not install as is.
 
-## Icon
+## Icon and pictures
 
-The current pictures are placeholders drawn by `tools/art.py`. To swap the icon, replace
-`mobile/files/ios/Runner/Assets.xcassets/AppIcon.appiconset/AppIcon-1024.png` with a
-1024×1024 PNG without alpha. The script only draws missing files, so it will not overwrite it.
+To change the icon, replace the three PNG files in `mobile/files/ios/Runner/Assets.xcassets/AppIcon.appiconset/`
+(light, dark, tinted): 1024×1024, no alpha. The launch image and the welcome pictures are in `mobile/files/` too.

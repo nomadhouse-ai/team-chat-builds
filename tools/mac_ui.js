@@ -71,8 +71,10 @@ function answer(password) {
     }
   }
   const allow = all.find((e) => labelled(e, "Always Allow")) || all.find((e) => labelled(e, "Allow"));
+  // Read before the press: the window is gone after it.
+  const pressed = allow ? read(allow, "name") : "";
   if (allow) click(allow);
-  return { texts, buttons, typed, pressed: allow ? read(allow, "name") : "" };
+  return { texts, buttons, typed, pressed };
 }
 
 function run(argv) {

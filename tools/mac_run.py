@@ -474,6 +474,8 @@ class Run:
         return self.press("sign-out", [
             (True, "menu", "Buzz", "Buzz", "Settings…"),
             (False, "press", "Buzz", "Identity"),
+            # The button is on the back of the identity card.
+            (False, "press", "Buzz", "More options"),
             (True, "press", "Buzz", "Remove from device"),
             (False, "press", "Buzz", "Reveal private key"),
             (True, "press", "Buzz", "I have my key"),
@@ -580,6 +582,8 @@ class Run:
             raise Failed("control failed: stock Buzz did not run the probe either")
         self.passed("control", f"stock Buzz 1.0.22 ran the outside plugin after {took:.0f} s")
         self.plugin(OURS, 19443)
+        # Buzz acts on a sign-out it has not seen yet by deleting its own record, so make it again.
+        self.add_block_key(anyone=True)
         self.start(self.app, "ours-with-plugin")
         # This start copies from a record anyone may read, which is what a replaced record looks like.
         asked = self.until(max(60, int(took * 3)), lambda: self.seen(19443), "replaced-record")

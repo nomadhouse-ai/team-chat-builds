@@ -61,11 +61,12 @@ jobs:
         run: python3 tools/mac.py apply "$RUNNER_TEMP/upstream"
       - name: Page tests of the patched code
         working-directory: ${{ runner.temp }}/upstream
-        # Skipped by name, not edited: upstream expects a Resume to send restored rows.
-        run: >-
-          pnpm exec vitest run src/features/messages/follow-up src/features/messages/QueuedFollowUps
-          src/features/agents/service src/features/relay/threads
-          -t '^(?!Resume waits for the restarted request, then drains restored rows one turn at a time$)'
+        run: |
+          # Skipped by name, not edited; the list says why. Names are made literal for the pattern.
+          skip=$(grep -v '^#' "$GITHUB_WORKSPACE/test/mac-skipped-page-tests.txt" \
+            | sed -e 's/[][\.^$*+?(){}|]/\\&/g' | paste -sd'|' -)
+          pnpm exec vitest run src/features/messages/follow-up src/features/messages/QueuedFollowUps \
+            src/features/agents/service src/features/relay/threads -t "^(?!($skip)\$)"
       - name: Tests of the patched code
         working-directory: ${{ runner.temp }}/upstream
         # Skipped, not edited: tests/pairing.rs is about the approvals NomadHub refuses, and two

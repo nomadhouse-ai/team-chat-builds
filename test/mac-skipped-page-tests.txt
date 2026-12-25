@@ -1,0 +1,18 @@
+# Upstream page tests that expect a Resume to send messages saved before a restart. NomadHub never does
+# (mac/nomadhub.patch, follow-up-queue.ts), so these are skipped by name; upstream's files are not edited.
+# All are in src/features/messages/follow-up-persistence.test.ts.
+Resume waits for the restarted request, then drains restored rows one turn at a time
+waits for a recovered unknown receipt before releasing the next resumed row
+holds a recovered row through Resume after a restart; a later ordinary row drains after its Send
+does not let an old observer turn hold the queue after its resumed request completes
+rechecks resumed automatic sends at the final publication boundary
+waits for every resumed agent in a chat before releasing its first saved message
+defers missing recipients in partial inventory, then drains when choices arrive
+retains an availability error once inventory confirms a missing recipient
+respects a pause during membership validation except for explicit Send (manual: false)
+keeps resumed saved rows when the empty roster is loading
+keeps resumed saved rows when the empty roster is error
+resumes the saved successor after restart during a handed-off turn
+repairs a failed event claim before recovering the receipt and restarting
+keeps a restored mixed resume cohort paused when abandonment races the liveness check
+keeps a restored mixed resume cohort paused when abandonment races the owner check

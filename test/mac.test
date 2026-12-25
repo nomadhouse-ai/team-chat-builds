@@ -471,10 +471,14 @@ class Workflow(unittest.TestCase):
                 "update_channels::tests::explicit_selected_feed_check_can_download_an_older_signed_release",
             ],
         )
-        self.assertEqual(
-            re.findall(r"-t '\^\(\?!(.+?)\$\)'", job),
-            ["Resume waits for the restarted request, then drains restored rows one turn at a time"],
-        )
+        skipped = [
+            line for line in (ROOT / "test/mac-skipped-page-tests.txt").read_text().splitlines()
+            if line and not line.startswith("#")
+        ]
+        self.assertIn("test/mac-skipped-page-tests.txt", job)
+        # A new skip is a decision someone sees: it has to be counted here too.
+        self.assertEqual(len(skipped), 15)
+        self.assertIn("Resume waits for the restarted request, then drains restored rows one turn at a time", skipped)
         self.assertLess(job.index("-t 'nomadhub:'"), job.index("mac.py apply "))
 
 

@@ -29,7 +29,7 @@ UPSTREAM_FEEDS = b"github.com/block/buzz-app/releases/download"
 def load(layer):
     spec = json.loads((layer / "layer.json").read_text())
     ours = [*spec["replace"], *spec["pictures"], *spec["new"]]
-    listed = {"layer.json", "upstream.json", "updater.pub", *spec["patches"]}
+    listed = {"layer.json", "upstream.json", "updater.pub", "risk.txt", *spec["patches"]}
     listed |= {f"files/{name}" for name in ours}
     present = {
         path.relative_to(layer).as_posix()

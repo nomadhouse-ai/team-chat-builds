@@ -30,6 +30,16 @@ jobs:
           python3 tools/mac.py apply-tests "$RUNNER_TEMP/upstream"
           # The toolchain versions are the ones the pinned source names (Hermit).
           echo "$RUNNER_TEMP/upstream/bin" >> "$GITHUB_PATH"
+      - name: Install dependencies from the lock file
+        working-directory: ${{ runner.temp }}/upstream
+        run: pnpm install --frozen-lockfile
+      - name: Our page test fails on upstream's code
+        working-directory: ${{ runner.temp }}/upstream
+        run: |
+          if pnpm exec vitest run src/features/messages/follow-up-persistence -t 'nomadhub:' > "$RUNNER_TEMP/red-pages.log" 2>&1; then
+            echo "::error::passed without the patch"; exit 1
+          fi
+          grep -E "Tests +1 failed" "$RUNNER_TEMP/red-pages.log" || { tail -n 60 "$RUNNER_TEMP/red-pages.log"; exit 1; }
       - name: Our tests fail on upstream's code
         working-directory: ${{ runner.temp }}/upstream
         run: |
@@ -44,8 +54,16 @@ jobs:
           red -p buzz-credential-store -- human_identity_slots_stay_separate
           red -p buzzodz-plugins --lib -- nomadhub_tests
           red -p Buzz --lib -- nomadhub_tests development_and_release_items_are_separate
+          red -p Buzz --lib -- nomadhub_an_older_version_is_never_offered
       - name: Apply the rest of the layer
         run: python3 tools/mac.py apply "$RUNNER_TEMP/upstream"
+      - name: Page tests of the patched code
+        working-directory: ${{ runner.temp }}/upstream
+        # Skipped by name, not edited: upstream expects a Resume to send restored rows.
+        run: >-
+          pnpm exec vitest run src/features/messages/follow-up src/features/messages/QueuedFollowUps
+          src/features/agents/service src/features/relay/threads
+          -t '^(?!Resume waits for the restarted request, then drains restored rows one turn at a time$)'
       - name: Tests of the patched code
         working-directory: ${{ runner.temp }}/upstream
         # Skipped, not edited: tests/pairing.rs is about the approvals NomadHub refuses, and two
@@ -55,10 +73,11 @@ jobs:
           status=0
           cargo test --locked --no-fail-fast -p buzz-credential-store || status=1
           cargo test --locked --no-fail-fast -p buzzodz-plugins --lib -- nomadhub_tests || status=1
-          cargo test --locked --no-fail-fast -p Buzz --lib -- credential_service identity:: sign_out nomadhub_tests \
+          cargo test --locked --no-fail-fast -p Buzz --lib -- credential_service identity:: sign_out update_channels nomadhub \
             --skip credential_service::tests::pairing \
             --skip federated_identity::access::tests::a_granted_401_asks_the_session_route_once_before_answering \
             --skip federated_identity::access::tests::native_grants_require_current_enabled_artifact_and_live_registration \
+            --skip update_channels::tests::explicit_selected_feed_check_can_download_an_older_signed_release \
             || status=1
           exit "$status"
 

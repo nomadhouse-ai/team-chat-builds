@@ -215,6 +215,17 @@ class Apply(Temp):
         self.assertEqual(first.returncode, 0, first.stderr)
 
 
+class Risk(unittest.TestCase):
+    def test_every_file_to_read_again_is_one_we_patch(self):
+        listed = [
+            line for line in (LAYER / "risk.txt").read_text().splitlines() if line and not line.startswith("#")
+        ]
+        self.assertIn("src/features/messages/follow-up-queue.ts", listed)
+        patched = old_sides((LAYER / "nomadhub.patch").read_text())
+        for name in listed:
+            self.assertIn(name, patched)
+
+
 class Settings(Temp):
     """What is compiled into the app."""
 
@@ -457,8 +468,14 @@ class Workflow(unittest.TestCase):
                 "credential_service::tests::pairing",
                 "federated_identity::access::tests::a_granted_401_asks_the_session_route_once_before_answering",
                 "federated_identity::access::tests::native_grants_require_current_enabled_artifact_and_live_registration",
+                "update_channels::tests::explicit_selected_feed_check_can_download_an_older_signed_release",
             ],
         )
+        self.assertEqual(
+            re.findall(r"-t '\^\(\?!(.+?)\$\)'", job),
+            ["Resume waits for the restarted request, then drains restored rows one turn at a time"],
+        )
+        self.assertLess(job.index("-t 'nomadhub:'"), job.index("mac.py apply "))
 
 
 if __name__ == "__main__":

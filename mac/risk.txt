@@ -1,0 +1,3 @@
+# Upstream files a person reads before a new version ships, beside those the plan's watch already counts.
+# A saved file made the app send as its owner; see mac/nomadhub.patch.
+src/features/messages/follow-up-queue.ts

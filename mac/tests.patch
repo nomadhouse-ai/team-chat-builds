@@ -188,3 +188,120 @@ index 58164fb..63662c3 100644
          }
      );
      assert_eq!(credentials::HUMAN_ACCOUNT, "human");
+diff --git a/src-tauri/src/update_channels_tests.rs b/src-tauri/src/update_channels_tests.rs
+index cfde4cc..92e1999 100644
+--- a/src-tauri/src/update_channels_tests.rs
++++ b/src-tauri/src/update_channels_tests.rs
+@@ -265,3 +265,89 @@ fn a_bundle_this_user_cannot_move_stays_manual() {
+     acl("-a", &bundle, "delete");
+     assert!(bundle_writable(&bundle));
+ }
++
++/// NomadHub: the feed is not signed, so it never offers an older version, whatever it says.
++#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
++async fn nomadhub_an_older_version_is_never_offered() {
++    let cert = rcgen::generate_simple_self_signed(vec![std::net::Ipv4Addr::LOCALHOST.to_string()]).unwrap();
++    let key = rustls::pki_types::PrivateKeyDer::Pkcs8(cert.signing_key.serialize_der().into());
++    let tls = rustls::ServerConfig::builder_with_provider(Arc::new(
++        rustls::crypto::aws_lc_rs::default_provider(),
++    ))
++    .with_safe_default_protocol_versions()
++    .unwrap()
++    .with_no_client_auth()
++    .with_single_cert(vec![cert.cert.der().clone()], key)
++    .unwrap();
++    let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(tls));
++    let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await.unwrap();
++    let origin = format!("https://{}", listener.local_addr().unwrap());
++    let artifact = format!("{origin}/artifact");
++    tokio::spawn(async move {
++        let signature = STANDARD.encode(SIGNATURE);
++        loop {
++            let (tcp, _) = listener.accept().await.unwrap();
++            let tls = acceptor.accept(tcp).await.unwrap();
++            let service = service_fn(|_: Request<Incoming>| {
++                let manifest = json!({
++                    "version": "2.0.0", "url": artifact, "signature": signature,
++                    "preservesCalendarTimerHistory": true,
++                });
++                let response = Response::builder().header("content-type", "application/json");
++                let body = Full::new(Bytes::from(manifest.to_string()));
++                ready(Ok::<_, Infallible>(response.body(body).unwrap()))
++            });
++            http1::Builder::new()
++                .keep_alive(false)
++                .serve_connection(TokioIo::new(tls), service)
++                .await
++                .unwrap();
++        }
++    });
++
++    let stable = format!("{origin}/stable");
++    let channels = json!([{ "id": "stable", "label": "Stable", "endpoint": stable }]);
++    let config = super::parse(Some(&channels.to_string()), Some(&stable), true).unwrap();
++    let mut context = crate::app_context();
++    context.package_info_mut().version = "2.1.0".parse().unwrap();
++    context.config_mut().plugins.0.insert(
++        "updater".into(),
++        json!({
++            "endpoints": [stable],
++            "pubkey": STANDARD.encode(PUBLIC_KEY),
++            "dangerousAcceptInvalidCerts": true,
++            "requireSignedVersion": true,
++        }),
++    );
++    let app = mock_builder()
++        .manage(config)
++        .plugin(tauri_plugin_updater::Builder::new().build())
++        .invoke_handler(crate::commands())
++        .build(context)
++        .unwrap();
++    let view = WebviewWindowBuilder::new(&app, "main", WebviewUrl::default())
++        .build()
++        .unwrap();
++    let (send, receive) = std::sync::mpsc::sync_channel(1);
++    view.as_ref().clone().on_message(
++        InvokeRequest {
++            cmd: "update_channel_check".into(),
++            callback: CallbackFn(0),
++            error: CallbackFn(1),
++            url: view.url().unwrap(),
++            body: json!({ "channel": "stable", "allowOlder": true }).into(),
++            headers: Default::default(),
++            invoke_key: INVOKE_KEY.into(),
++        },
++        Box::new(move |_, _, response, _, _| {
++            let _ = send.send(response);
++        }),
++    );
++    match receive.recv_timeout(Duration::from_secs(5)) {
++        Ok(InvokeResponse::Ok(body)) => {
++            assert_eq!(body.deserialize::<Value>().unwrap(), Value::Null)
++        }
++        Ok(InvokeResponse::Err(error)) => panic!("check failed: {}", error.0),
++        Err(error) => panic!("check did not answer: {error}"),
++    }
++}
+diff --git a/src/features/messages/follow-up-persistence.test.ts b/src/features/messages/follow-up-persistence.test.ts
+index eb50920..8172c76 100644
+--- a/src/features/messages/follow-up-persistence.test.ts
++++ b/src/features/messages/follow-up-persistence.test.ts
+@@ -2952,3 +2952,18 @@ it("allows clearing a queued forward note and labels the remaining content", asy
+   );
+   expect(screen.getAllByText("Forwarded message").length).toBeGreaterThan(0);
+ });
++
++// NomadHub: the queue is a file any program of this user can write, so it never sends by itself.
++it("nomadhub: a restored row is not sent when an interrupted turn resumes", async () => {
++  const first = fixture();
++  first.enqueue();
++  const restarted = fixture();
++  restarted.finish();
++  restarted.queue.resumeAfter(agent, { original: "chat" });
++  restarted.work("original", "working");
++  restarted.work("original", "done");
++  // Upstream sends as soon as the resumed turn ends; give it that chance.
++  await new Promise((resolve) => setTimeout(resolve, 300));
++  expect(restarted.send).not.toHaveBeenCalled();
++  expect(restarted.queue.snapshot()).toMatchObject([{ restored: true }]);
++});

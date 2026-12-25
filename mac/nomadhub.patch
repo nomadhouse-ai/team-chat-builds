@@ -77,3 +77,44 @@ index 5d0123a..ab5d6bd 100644
          let (record, generation) = self.0.pairings.admit(token, self.human().await).await?;
          // A pairing restored from an earlier build may name a relay this one blocks.
          crate::relay_policy::allowed(&record.relay)
+diff --git a/src-tauri/src/update_channels.rs b/src-tauri/src/update_channels.rs
+index 8734748..5a019b5 100644
+--- a/src-tauri/src/update_channels.rs
++++ b/src-tauri/src/update_channels.rs
+@@ -79,6 +79,7 @@ pub(crate) async fn update_channel_check<R: tauri::Runtime>(
+     channel: String,
+     allow_older: Option<bool>,
+ ) -> Result<Option<serde_json::Value>, String> {
++    let _ = allow_older;
+     let config = config
+         .inner()
+         .as_ref()
+@@ -94,9 +95,8 @@ pub(crate) async fn update_channel_check<R: tauri::Runtime>(
+             url::Url::parse(&channel.endpoint).map_err(|e| e.to_string())?
+         ])
+         .map_err(|e| e.to_string())?
+-        .version_comparator(move |current, remote| {
+-            remote.version > current || (allow_older == Some(true) && remote.version < current)
+-        })
++        // NomadHub: the feed is not signed, so an older version is never offered.
++        .version_comparator(|current, remote| remote.version > current)
+         .header("Cache-Control", "no-cache")
+         .map_err(|e| e.to_string())?
+         .timeout(Duration::from_secs(30))
+diff --git a/src/features/messages/follow-up-queue.ts b/src/features/messages/follow-up-queue.ts
+index 0e559a8..b82a6fe 100644
+--- a/src/features/messages/follow-up-queue.ts
++++ b/src/features/messages/follow-up-queue.ts
+@@ -200,8 +200,11 @@ function createQueue(session: RelaySession) {
+           message: saved,
+           restored: true,
+           recovered: true,
++          // NomadHub: any program can write the saved queue, so no restored row waits for
++          // Resume; each waits for its own Send.
++          resumeCancelled: true,
+           // A recovered send waits for its own Send in every window, not Resume.
+-          ...(saved.held ? { recoveredSend: true, resumeCancelled: true } : {}),
++          ...(saved.held ? { recoveredSend: true } : {}),
+           ...followUpMessage(session, saved),
+         };
+       });

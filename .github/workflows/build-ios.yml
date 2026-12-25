@@ -57,12 +57,14 @@ jobs:
       - name: Check lock files and the app
         run: |
           python3 tools/layer.py check-locks "$RUNNER_TEMP/upstream"
-          python3 tools/layer.py check-app "$RUNNER_TEMP/upstream/build/ios/iphoneos/Runner.app" "$BUILD_NUMBER"
+          # Upstream calls its product Buzz.app. The folder name is not part of the app: ours is Runner.app,
+          # and the executable inside keeps the upstream name.
+          ditto "$RUNNER_TEMP/upstream/build/ios/iphoneos/Buzz.app" app/Runner.app
+          python3 tools/layer.py check-app app/Runner.app "$BUILD_NUMBER"
       - name: Pack
         run: |
           mkdir dist
-          ditto -c -k --keepParent --norsrc --noextattr --noqtn --noacl \
-            "$RUNNER_TEMP/upstream/build/ios/iphoneos/Runner.app" dist/Runner.app.zip
+          ditto -c -k --keepParent --norsrc --noextattr --noqtn --noacl app/Runner.app dist/Runner.app.zip
           (cd dist && shasum -a 256 Runner.app.zip > SHA256SUMS)
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

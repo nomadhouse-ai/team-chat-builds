@@ -397,7 +397,8 @@ class Run:
             'eventMessage CONTAINS[c] "library validation" OR eventMessage CONTAINS[c] "disable-library-validation"',
             check=False, timeout=300,
         ).stdout
-        ours = [line for line in log.splitlines() if "NomadHub" in line]
+        # The bundle is NomadHub; the program inside keeps upstream's name.
+        ours = [line for line in log.splitlines() if "NomadHub" in line or "Buzz" in line]
         (self.out / "library-validation.log").write_text(log)
         if ours:
             raise Failed("the app asked for the right we removed:\n" + "\n".join(ours[:10]))

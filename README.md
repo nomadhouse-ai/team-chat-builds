@@ -1,7 +1,8 @@
 # team-chat-builds
 
-Builds our team chat app for iPhone, NomadHub, from [block/buzz-mobile](https://github.com/block/buzz-mobile)
-(Apache-2.0) and a thin layer of our own. Not affiliated with Block. No upstream code is stored here.
+Builds our team chat apps, NomadHub, from [block/buzz-mobile](https://github.com/block/buzz-mobile) (iPhone)
+and [block/buzz-app](https://github.com/block/buzz-app) (Mac), both Apache-2.0, and a thin layer of our own.
+Not affiliated with Block. No upstream code is stored here, beyond the lines our patches quote.
 
 | What | Where |
 |---|---|
@@ -36,3 +37,22 @@ gh attestation verify NomadHub.app.zip --repo nomadhouse-ai/team-chat-builds \
 
 To change the icon, replace the three PNG files in `mobile/files/ios/Runner/Assets.xcassets/AppIcon.appiconset/`
 (light, dark, tinted): 1024×1024, no alpha. The launch image and the welcome pictures are in `mobile/files/` too.
+
+## Mac
+
+| What | Where |
+|---|---|
+| Pinned upstream tag and commit | `mac/upstream.json` |
+| Our differences in upstream's code | `mac/nomadhub.patch`; their tests in `mac/tests.patch` |
+| Files we replace or add, build settings, update addresses | `mac/layer.json`, files in `mac/files/` |
+| Public key that updates must be signed with | `mac/updater.pub` |
+| Build (unsigned, Apple Silicon) | `.github/workflows/build-mac.yml` |
+| Tests | `test/mac.test` |
+
+A patch that no longer fits, or a change in a file we replace whole, makes the build red and names the file.
+The build first adds our tests to upstream's code and requires them to fail, then applies the rest of the layer.
+Upstream's pairing tests are skipped on the command line: NomadHub refuses what they test.
+
+To move to a new upstream tag, change `mac/upstream.json`, set `release` in `mac/layer.json` back to 1, and
+run `UPSTREAM_DIR=/path/to/checkout test/mac.test`. For another release on the same tag, raise `release`:
+the version is `X.Y.(Z×100+release)`, so 1.0.22 gives 1.0.2201.

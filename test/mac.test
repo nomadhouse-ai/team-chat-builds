@@ -1,0 +1,457 @@
+#!/usr/bin/env python3
+"""Tests of the Mac layer and of the rules its workflow holds itself to.
+
+No network and no upstream code: the upstream tree is faked from the layer.
+Set UPSTREAM_DIR to a checkout of the pinned source to try the real files too.
+"""
+import base64
+import hashlib
+import json
+import os
+import plistlib
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+LAYER = ROOT / "mac"
+TOOL = ROOT / "tools" / "mac.py"
+WORKFLOW = ROOT / ".github" / "workflows" / "build-mac.yml"
+RIGHTS = {"com.apple.security.device.audio-input", "com.apple.security.device.camera"}
+KEYS = "crates/credential-store/src/lib.rs"
+
+
+def layer_list():
+    return json.loads((LAYER / "layer.json").read_text())
+
+
+def run(*args):
+    return subprocess.run(
+        [sys.executable, str(TOOL), *map(str, args)], capture_output=True, text=True
+    )
+
+
+def write(path, data):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(data if isinstance(data, bytes) else data.encode())
+
+
+def snapshot(where):
+    return {
+        str(p.relative_to(where)): p.read_bytes()
+        for p in sorted(where.rglob("*"))
+        if p.is_file() and ".git" not in p.parts
+    }
+
+
+def old_sides(patch):
+    """{file: {line number: line}} of everything a patch expects to find."""
+    files, lines, number = {}, None, 0
+    left = 0
+    for line in patch.splitlines():
+        if left and line[:1] in (" ", "-"):
+            lines[number] = line[1:]
+            number += 1
+            left -= 1
+        elif line.startswith("--- a/"):
+            lines = files.setdefault(line[6:], {})
+        elif hunk := re.match(r"@@ -(\d+)(?:,(\d+))? \+", line):
+            number = int(hunk[1])
+            left = int(hunk[2] or 1)
+    return files
+
+
+class Temp(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp()).resolve()
+        self.addCleanup(shutil.rmtree, self.tmp)
+
+
+class Apply(Temp):
+    """A fake upstream: what the patches expect, and stand-ins for replaced files."""
+
+    def setUp(self):
+        super().setUp()
+        self.tree = self.tmp / "upstream"
+        self.layer = self.tmp / "mac"
+        shutil.copytree(LAYER, self.layer)
+        spec = layer_list()
+        files = {}
+        for patch in spec["patches"]:
+            for name, lines in old_sides((LAYER / patch).read_text()).items():
+                files.setdefault(name, {}).update(lines)
+        for name, lines in files.items():
+            # Files end where their last hunk ends, so appended hunks still fit.
+            text = "".join(lines.get(n, f"// filler {n}") + "\n" for n in range(1, max(lines) + 1))
+            write(self.tree / name, text)
+        # The real hashes are upstream's; the fake files get their own.
+        for name in spec["replace"]:
+            write(self.tree / name, f"theirs {name}\n")
+            spec["replace"][name] = hashlib.sha256(f"theirs {name}\n".encode()).hexdigest()
+        for name in spec["pictures"]:
+            write(self.tree / name, "their picture")
+        for name in spec["new"]:
+            (self.tree / name).parent.parent.mkdir(parents=True, exist_ok=True)
+        write(self.layer / "layer.json", json.dumps(spec))
+
+    def apply(self):
+        return run("apply", self.tree, "--layer", self.layer)
+
+    def assert_refused(self, result, name):
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn(name, result.stderr)
+
+    def test_applies(self):
+        result = self.apply()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        spec = layer_list()
+        for name in spec["new"] + spec["pictures"] + list(spec["replace"]):
+            self.assertEqual((self.tree / name).read_bytes(), (LAYER / "files" / name).read_bytes())
+        self.assertIn('"ai.nomadhouse.team.mac.identity"', (self.tree / KEYS).read_text())
+
+    def test_tests_first_then_the_rest(self):
+        first = run("apply-tests", self.tree, "--layer", self.layer)
+        self.assertEqual(first.returncode, 0, first.stderr)
+        self.assertNotIn('"ai.nomadhouse.team.mac.identity"', (self.tree / KEYS).read_text())
+        result = self.apply()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('"ai.nomadhouse.team.mac.identity"', (self.tree / KEYS).read_text())
+
+    def test_second_run_is_refused_and_changes_nothing(self):
+        self.assertEqual(self.apply().returncode, 0)
+        before = snapshot(self.tree)
+        self.assertNotEqual(self.apply().returncode, 0)
+        self.assertEqual(snapshot(self.tree), before)
+
+    def test_changed_line_next_to_a_patch_names_the_file_and_changes_nothing(self):
+        for name, lines in old_sides((LAYER / "nomadhub.patch").read_text()).items():
+            path = self.tree / name
+            original = path.read_text()
+            text = original.splitlines(keepends=True)
+            text[min(lines) - 1] = "// upstream changed this line\n"
+            path.write_text("".join(text))
+            before = snapshot(self.tree)
+            self.assert_refused(self.apply(), name)
+            self.assertEqual(snapshot(self.tree), before, name)
+            path.write_text(original)
+
+    def test_changed_replaced_file_is_refused(self):
+        for name in layer_list()["replace"]:
+            path = self.tree / name
+            original = path.read_bytes()
+            path.write_bytes(original + b"more\n")
+            before = snapshot(self.tree)
+            self.assert_refused(self.apply(), name)
+            self.assertEqual(snapshot(self.tree), before)
+            path.write_bytes(original)
+
+    def test_missing_picture_is_refused(self):
+        name = layer_list()["pictures"][0]
+        (self.tree / name).unlink()
+        self.assert_refused(self.apply(), name)
+
+    def test_upstream_file_where_ours_is_new_is_refused(self):
+        name = layer_list()["new"][0]
+        write(self.tree / name, "theirs\n")
+        self.assert_refused(self.apply(), name)
+
+    def test_link_leaving_the_tree_is_refused(self):
+        outside = self.tmp / "outside"
+        outside.write_text("keep")
+        name = layer_list()["pictures"][0]
+        (self.tree / name).unlink()
+        (self.tree / name).symlink_to(outside)
+        self.assert_refused(self.apply(), name)
+        self.assertEqual(outside.read_text(), "keep")
+
+    def test_extra_or_missing_file_in_the_layer_is_refused(self):
+        write(self.layer / "files/src/extra.ts", "x")
+        self.assert_refused(self.apply(), "extra.ts")
+        (self.layer / "files/src/extra.ts").unlink()
+        (self.layer / "files" / layer_list()["pictures"][0]).unlink()
+        self.assert_refused(self.apply(), layer_list()["pictures"][0])
+
+    def test_damaged_update_key_is_refused(self):
+        key = self.layer / "updater.pub"
+        good = key.read_text().strip()
+        inner = base64.b64decode(good).decode().splitlines()
+        cases = {
+            "placeholder": "REPLACE_ME",
+            "empty": "",
+            "cut": good[:-12],
+            "cut to whole groups": good[: len(good) // 2 // 4 * 4],
+            "cut inside": base64.b64encode(f"{inner[0]}\n{inner[1][:-4]}\n".encode()).decode(),
+            "two lines": good[:40] + "\n" + good[40:],
+            "secret key": base64.b64encode(
+                f"untrusted comment: minisign encrypted secret key\n{inner[1]}\n".encode()
+            ).decode(),
+        }
+        for label, value in cases.items():
+            key.write_text(value + "\n")
+            before = snapshot(self.tree)
+            self.assert_refused(self.apply(), "updater.pub")
+            self.assertEqual(snapshot(self.tree), before, label)
+        key.unlink()
+        self.assert_refused(self.apply(), "updater.pub")
+
+    @unittest.skipUnless(os.environ.get("UPSTREAM_DIR"), "UPSTREAM_DIR is not set")
+    def test_pinned_source(self):
+        source = Path(os.environ["UPSTREAM_DIR"])
+        spec = layer_list()
+        names = [*spec["replace"], *spec["pictures"]]
+        for patch in spec["patches"]:
+            names += old_sides((LAYER / patch).read_text())
+        copy = self.tmp / "sparse"
+        for name in names:
+            (copy / name).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(source / name, copy / name)
+        for name in spec["new"]:
+            (copy / name).parent.parent.mkdir(parents=True, exist_ok=True)
+        first = run("apply", copy)
+        self.assertEqual(first.returncode, 0, first.stderr)
+
+
+class Settings(Temp):
+    """What is compiled into the app."""
+
+    def env(self):
+        result = run("env")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return dict(line.split("=", 1) for line in result.stdout.splitlines())
+
+    def config(self):
+        tree = self.tmp / "upstream"
+        window = {"title": "Buzz", "width": 1200, "visible": False}
+        write(tree / "src-tauri/tauri.macos.conf.json", json.dumps({"app": {"windows": [window]}}))
+        result = run("config", tree)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return json.loads(result.stdout)
+
+    def test_pin(self):
+        pin = json.loads((LAYER / "upstream.json").read_text())
+        self.assertEqual(pin["repository"], "https://github.com/block/buzz-app")
+        self.assertEqual(pin["tag"], "v1.0.22")
+        self.assertRegex(pin["commit"], r"\A[0-9a-f]{40}\Z")
+
+    def test_version_grows_with_ours_and_with_upstreams(self):
+        self.assertEqual(run("version").stdout, "1.0.2201\n")
+
+    def test_name_identifier_and_window(self):
+        config = self.config()
+        self.assertEqual(config["productName"], "NomadHub")
+        self.assertEqual(config["identifier"], "ai.nomadhouse.team.mac")
+        self.assertEqual(config["version"], "1.0.2201")
+        # A window list replaces upstream's whole, so theirs is kept except the title.
+        self.assertEqual(config["app"]["windows"], [{"title": "NomadHub", "width": 1200, "visible": False}])
+
+    def test_updates_are_ours_and_carry_a_signed_version(self):
+        config = self.config()
+        updater = config["plugins"]["updater"]
+        self.assertIs(updater["requireSignedVersion"], True)
+        self.assertEqual(updater["endpoints"], ["https://updates.nomadhouse.ai/mac/stable/latest.json"])
+        self.assertEqual(updater["pubkey"], (LAYER / "updater.pub").read_text().strip())
+        self.assertIs(config["bundle"]["createUpdaterArtifacts"], False)
+
+    def test_build_environment(self):
+        env = self.env()
+        self.assertEqual(
+            json.loads(env.pop("BUZZ_BUILD_RELAY_POLICY")),
+            {"pinned": "team.nomadhouse.ai", "allowlist": []},
+        )
+        channels = json.loads(env.pop("BUZZ_UPDATER_CHANNELS"))
+        self.assertEqual(
+            [(c["id"], c["endpoint"]) for c in channels],
+            [
+                ("stable", "https://updates.nomadhouse.ai/mac/stable/latest.json"),
+                ("trial", "https://updates.nomadhouse.ai/mac/beta/latest.json"),
+            ],
+        )
+        # Only the id "beta" lets a local program turn on unattended installs.
+        self.assertNotIn("beta", [c["id"] for c in channels])
+        self.assertEqual(env.pop("BUZZ_UPDATER_ENDPOINT"), channels[0]["endpoint"])
+        self.assertEqual(env.pop("BUZZ_UPDATER_PUBLIC_KEY"), (LAYER / "updater.pub").read_text().strip())
+        self.assertEqual(env.pop("BUZZ_BUILDERLAB_URL"), "")
+        self.assertEqual(env, {})
+
+
+class Entitlements(Temp):
+    def check(self, rights):
+        path = self.tmp / "e.plist"
+        with path.open("wb") as handle:
+            plistlib.dump(rights, handle)
+        return run("check-rights", path)
+
+    def test_ours_are_microphone_and_camera_only(self):
+        with (LAYER / "files/src-tauri/entitlements.plist").open("rb") as handle:
+            self.assertEqual(plistlib.load(handle), dict.fromkeys(RIGHTS, True))
+        result = run("check-rights", LAYER / "files/src-tauri/entitlements.plist")
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_any_other_right_is_refused(self):
+        for other in (
+            "com.apple.security.cs.disable-library-validation",
+            "com.apple.security.cs.allow-dyld-environment-variables",
+            "com.apple.security.get-task-allow",
+            "keychain-access-groups",
+        ):
+            result = self.check({**dict.fromkeys(RIGHTS, True), other: True})
+            self.assertNotEqual(result.returncode, 0, other)
+            self.assertIn(other, result.stderr)
+
+    def test_a_right_with_another_value_is_refused(self):
+        rights = dict.fromkeys(RIGHTS, True)
+        rights["com.apple.security.device.camera"] = "yes"
+        self.assertNotEqual(self.check(rights).returncode, 0)
+
+
+class Plugin(unittest.TestCase):
+    def test_only_the_dashboard_is_bundled(self):
+        listed = json.loads((LAYER / "files/src/bundled/org.json").read_text())
+        self.assertEqual([entry["manifest"]["id"] for entry in listed], ["nomadhouse.dashboard"])
+        code = (LAYER / "files/src/bundled/org.ts").read_text()
+        self.assertIn('"nomadhouse.dashboard": nomadDashboard', code)
+        self.assertNotIn("bestie", code.lower())
+
+
+class Locks(Temp):
+    def setUp(self):
+        super().setUp()
+        self.tree = self.tmp / "tree"
+        write(self.tree / "Cargo.lock", "a\n")
+        write(self.tree / "pnpm-lock.yaml", "a\n")
+        env = dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_SYSTEM=os.devnull)
+        for args in (["init", "-q"], ["add", "-A"], ["commit", "-qm", "one"]):
+            subprocess.run(
+                ["git", "-C", str(self.tree), "-c", "user.name=t", "-c", "user.email=t", *args],
+                check=True, env=env,
+            )
+
+    def test_untouched(self):
+        result = run("check-locks", self.tree)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_changed_or_new_lock_is_refused(self):
+        for name in ("Cargo.lock", "pnpm-lock.yaml", "other/package-lock.json"):
+            before = (self.tree / name).read_bytes() if (self.tree / name).exists() else None
+            write(self.tree / name, "b\n")
+            result = run("check-locks", self.tree)
+            self.assertNotEqual(result.returncode, 0, name)
+            self.assertIn(name, result.stderr)
+            (self.tree / name).write_bytes(before) if before else (self.tree / name).unlink()
+
+
+def macho(*strings, arm64=True):
+    cpu = 0x0100000C if arm64 else 0x01000007
+    head = (0xFEEDFACF).to_bytes(4, "little") + cpu.to_bytes(4, "little")
+    return head + b"\0".join(s.encode() for s in strings)
+
+
+class App(Temp):
+    def make(self, identifier="ai.nomadhouse.team.mac", name="NomadHub", version="1.0.2201",
+             strings=None, arm64=True, tools=("buzz", "buzz-agent-command", "goose-acp"), pages=None):
+        app = self.tmp / "NomadHub.app"
+        shutil.rmtree(app, ignore_errors=True)
+        env = dict(line.split("=", 1) for line in run("env").stdout.splitlines())
+        if strings is None:
+            strings = [env["BUZZ_UPDATER_ENDPOINT"], env["BUZZ_UPDATER_PUBLIC_KEY"], "team.nomadhouse.ai"]
+        info = {
+            "CFBundleIdentifier": identifier, "CFBundleName": name, "CFBundleExecutable": "Buzz",
+            "CFBundleShortVersionString": version, "CFBundleVersion": version,
+            "NSMicrophoneUsageDescription": "NomadHub uses it", "NSCameraUsageDescription": "NomadHub uses it",
+        }
+        write(app / "Contents/Info.plist", plistlib.dumps(info))
+        write(app / "Contents/MacOS/Buzz", macho(*strings, arm64=arm64))
+        for tool in tools:
+            write(app / "Contents/Resources/bin" / tool, macho(arm64=arm64))
+        write(self.tmp / "dist/assets/index.js", pages or '"nomadhouse.dashboard"')
+        return app
+
+    def check(self, app):
+        return run("check-app", app, self.tmp / "dist")
+
+    def test_expected_app(self):
+        result = self.check(self.make())
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_refusals(self):
+        endpoint = "https://updates.nomadhouse.ai/mac/stable/latest.json"
+        key = (LAYER / "updater.pub").read_text().strip()
+        theirs = "https://github.com/block/buzz-app/releases/download/stable-feed/latest.json"
+        for change in (
+            {"identifier": "xyz.block.buzz.desktop"},
+            {"name": "Buzz"},
+            {"version": "1.0.1"},
+            {"strings": [key, "team.nomadhouse.ai"]},
+            {"strings": [endpoint, "team.nomadhouse.ai"]},
+            {"strings": [endpoint, key]},
+            {"strings": [endpoint, key, "team.nomadhouse.ai", theirs]},
+            {"arm64": False},
+            {"tools": ("buzz", "goose-acp")},
+            {"tools": ("buzz", "buzz-agent-command", "goose-acp", "other")},
+            {"pages": "nothing"},
+        ):
+            self.assertNotEqual(self.check(self.make(**change)).returncode, 0, change)
+
+    def test_missing_app_is_one_line(self):
+        result = run("check-app", self.tmp / "Buzz.app", self.tmp)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(len(result.stderr.strip().splitlines()), 1, result.stderr)
+
+
+class Workflow(unittest.TestCase):
+    def setUp(self):
+        self.text = WORKFLOW.read_text()
+        head, _, body = self.text.partition("\njobs:\n")
+        self.head = head
+        parts = re.split(r"^  ([a-z-]+):\n", body, flags=re.M)
+        self.jobs = dict(zip(parts[1::2], parts[2::2]))
+
+    def permissions(self, job):
+        block = re.search(r"^    permissions:\n((?:      .*\n)+)", self.jobs[job], re.M)
+        return sorted(line.strip() for line in block.group(1).splitlines())
+
+    def test_rights(self):
+        self.assertIn("\npermissions: {}\n", self.head)
+        for job in self.jobs:
+            expected = ["attestations: write", "id-token: write"] if job == "mac-attest" else ["contents: read"]
+            self.assertEqual(self.permissions(job), expected, job)
+        # "layer" and "build" are the required checks of the other workflow.
+        self.assertTrue(all(job.startswith("mac-") for job in self.jobs))
+
+    def test_nothing_forbidden(self):
+        for word in ("secrets.", "self-hosted", "pull_request_target", "actions/cache", "write-all",
+                     "TAURI_SIGNING"):
+            self.assertNotIn(word, self.text)
+
+    def test_attesting_job_has_no_upstream_code(self):
+        job = self.jobs["mac-attest"]
+        for word in ("actions/checkout", "upstream", "pnpm", "cargo", "mac.py"):
+            self.assertNotIn(word, job)
+        self.assertIn("github.ref == 'refs/heads/main'", job)
+        self.assertIn("github.event_name != 'pull_request'", job)
+
+    def test_actions_are_pinned(self):
+        uses = re.findall(r"uses: (.*)", self.text)
+        self.assertTrue(uses)
+        for value in uses:
+            self.assertRegex(value, r"^actions/[a-z-]+@[0-9a-f]{40} # v\d+\.\d+\.\d+$")
+
+    def test_build_uses_the_lock_files_and_signs_nothing(self):
+        job = self.jobs["mac-build"]
+        for part in ("pnpm install --frozen-lockfile", "pnpm tauri build --ci --no-sign",
+                     "--target aarch64-apple-darwin", "-- --locked", "mac.py check-locks", "mac.py check-app"):
+            self.assertIn(part, job)
+
+    def test_native_tests_fail_before_the_patch_and_skip_pairing_after(self):
+        job = self.jobs["mac-tests"]
+        self.assertLess(job.index("mac.py apply-tests"), job.index("test result: FAILED"))
+        self.assertLess(job.index("test result: FAILED"), job.index("mac.py apply "))
+        self.assertIn("--skip credential_service::tests::pairing", job)
+
+
+if __name__ == "__main__":
+    unittest.main()

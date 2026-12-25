@@ -1,0 +1,12 @@
+[
+  {
+    "manifest": {
+      "id": "nomadhouse.dashboard",
+      "name": "Дашборд NomadHouse",
+      "apiVersion": 1,
+      "minBuzzVersion": "1.0.22",
+      "description": "Дашборд admin.nomadhouse.ai на отдельной странице Buzz. Только Mac."
+    },
+    "enabledByDefault": true
+  }
+]

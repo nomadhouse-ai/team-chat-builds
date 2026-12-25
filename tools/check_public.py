@@ -15,6 +15,10 @@ PATTERNS = {
 }
 
 
+# Upstream's identifier from before 1.0 reads like a machine name; our patches quote it.
+UPSTREAM_NAMES = ["dev.local.buzz.foundation"]
+
+
 def files(root):
     listed = subprocess.run(
         ["git", "-C", str(root), "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
@@ -30,6 +34,8 @@ def main(root):
     found = []
     for path in files(root):
         text = path.read_bytes().decode("latin-1")
+        for name in UPSTREAM_NAMES:
+            text = text.replace(name, "")
         for kind, pattern in PATTERNS.items():
             if re.search(pattern, text):
                 found.append(f"{path.relative_to(root)}: looks like a {kind}")

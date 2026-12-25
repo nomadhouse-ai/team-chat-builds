@@ -25,6 +25,7 @@ jobs:
         with:
           persist-credentials: false
       - run: test/apply.test
+      - run: test/mac.test
 
   build:
     needs: layer

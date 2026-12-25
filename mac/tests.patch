@@ -44,6 +44,37 @@ index a185b25..e416cdb 100644
                  _ => panic!("only release services are read: {service}"),
              }
              .map(|value| Zeroizing::new(value.to_vec()))
+diff --git a/crates/credential-store/tests/dev_helper.rs b/crates/credential-store/tests/dev_helper.rs
+index 73d6dc4..535e22c 100644
+--- a/crates/credential-store/tests/dev_helper.rs
++++ b/crates/credential-store/tests/dev_helper.rs
+@@ -39,7 +39,7 @@ fn human_restore_uses_the_selected_helper_and_fails_closed() {
+     fs::write(
+         &helper,
+         format!(
+-            "#!/bin/sh\n[ \"$*\" = '--item read xyz.block.buzz.desktop.identity.debug human' ] || exit 11\nprintf '{payload}'\n"
++            "#!/bin/sh\n[ \"$*\" = '--item read ai.nomadhouse.team.mac.identity.debug human' ] || exit 11\nprintf '{payload}'\n"
+         ),
+     )
+     .unwrap();
+@@ -50,7 +50,7 @@ fn human_restore_uses_the_selected_helper_and_fails_closed() {
+     fs::write(
+         &helper,
+         format!(
+-            "#!/bin/sh\n[ \"$*\" = '--authorize --item read xyz.block.buzz.desktop.identity.debug human' ] || exit 11\nprintf '{payload}'\n"
++            "#!/bin/sh\n[ \"$*\" = '--authorize --item read ai.nomadhouse.team.mac.identity.debug human' ] || exit 11\nprintf '{payload}'\n"
+         ),
+     )
+     .unwrap();
+@@ -63,7 +63,7 @@ fn human_restore_uses_the_selected_helper_and_fails_closed() {
+     fs::write(
+         &helper,
+         format!(
+-            "#!/bin/sh\n[ \"$*\" = '--item read xyz.block.buzz.desktop.identity human' ] || exit 12\nprintf '{payload}'\n"
++            "#!/bin/sh\n[ \"$*\" = '--item read ai.nomadhouse.team.mac.identity human' ] || exit 12\nprintf '{payload}'\n"
+         ),
+     )
+     .unwrap();
 diff --git a/crates/plugin-manager/src/trust.rs b/crates/plugin-manager/src/trust.rs
 index 856c24d..9e75ee3 100644
 --- a/crates/plugin-manager/src/trust.rs

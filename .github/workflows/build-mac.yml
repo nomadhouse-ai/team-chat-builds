@@ -50,10 +50,13 @@ jobs:
         working-directory: ${{ runner.temp }}/upstream
         # tests/pairing.rs is about the grants NomadHub refuses; it is skipped, not edited.
         run: |
-          cargo test --locked -p buzz-credential-store
-          cargo test --locked -p buzzodz-plugins --lib -- nomadhub_tests
-          cargo test --locked -p Buzz --lib -- credential_service identity:: sign_out nomadhub_tests \
-            --skip credential_service::tests::pairing
+          # All three run whatever happens, so one build names every failing test.
+          status=0
+          cargo test --locked --no-fail-fast -p buzz-credential-store || status=1
+          cargo test --locked --no-fail-fast -p buzzodz-plugins --lib -- nomadhub_tests || status=1
+          cargo test --locked --no-fail-fast -p Buzz --lib -- credential_service identity:: sign_out nomadhub_tests \
+            --skip credential_service::tests::pairing || status=1
+          exit "$status"
 
   mac-build:
     runs-on: macos-latest

@@ -1,0 +1,248 @@
+#!/usr/bin/env python3
+"""Fetch the pinned upstream source, put our layer on it, check the result.
+
+Standard library only. The layer is listed in mobile/layer.json.
+"""
+import argparse
+import json
+import plistlib
+import re
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+TAG = re.compile(r"mobile-v(\d+\.\d+\.\d+)(-rc\.\d+)?")
+
+
+class Refused(Exception):
+    pass
+
+
+def git(where, *args):
+    command = ["git", "-C", str(where), "-c", "core.hooksPath=/dev/null", *args]
+    result = subprocess.run(command, capture_output=True, text=True)
+    if result.returncode:
+        raise Refused(f"git {args[0]} failed: {result.stderr.strip()}")
+    return result.stdout
+
+
+def read_pin(path):
+    pin = json.loads(Path(path).read_text())
+    if not re.fullmatch(r"[0-9a-f]{40}", pin["commit"]):
+        raise Refused(f"{path}: commit must be a full SHA")
+    if not TAG.fullmatch(pin["tag"]):
+        raise Refused(f"{path}: tag {pin['tag']!r} is not mobile-vX.Y.Z[-rc.N]")
+    if pin["repository"].startswith("-"):
+        raise Refused(f"{path}: bad repository")
+    return pin
+
+
+def version(pin):
+    return TAG.fullmatch(pin["tag"]).group(1)
+
+
+def fetch(dest, pin):
+    ref = f"refs/tags/{pin['tag']}"
+    listed = git(ROOT, "ls-remote", pin["repository"], ref, ref + "^{}")
+    refs = dict(line.split("\t")[::-1] for line in listed.splitlines())
+    # An annotated tag lists its own object first; "^{}" is the commit it names.
+    found = refs.get(ref + "^{}") or refs.get(ref)
+    if found != pin["commit"]:
+        raise Refused(
+            f"upstream.json: tag {pin['tag']} points to {found or 'nothing'}, pinned {pin['commit']}"
+        )
+    dest.mkdir(parents=True, exist_ok=True)
+    if any(dest.iterdir()):
+        raise Refused(f"{dest}: not empty")
+    git(dest, "init", "-q")
+    git(dest, "fetch", "-q", "--depth", "1", "--no-tags", pin["repository"], pin["commit"])
+    git(dest, "checkout", "-q", "--detach", "FETCH_HEAD")
+    if git(dest, "rev-parse", "HEAD").strip() != pin["commit"]:
+        raise Refused("upstream.json: checked out a different commit")
+
+
+def load_layer(layer):
+    spec = json.loads((layer / "layer.json").read_text())
+    ours = list(spec["new"]) + list(spec["pictures"])
+    for folder, names in spec["folders"].items():
+        ours += [f"{folder}/{name}" for name in names]
+    listed = {"layer.json"} | {f"files/{name}" for name in ours}
+    present = {
+        path.relative_to(layer).as_posix()
+        for path in layer.rglob("*")
+        if path.is_symlink() or not path.is_dir()
+    }
+    problems = [f"{layer.name}/{name}: not listed in layer.json" for name in sorted(present - listed)]
+    problems += [f"{layer.name}/{name}: listed but missing" for name in sorted(listed - present)]
+    problems += [
+        f"{layer.name}/{name}: must not be a link"
+        for name in sorted(present)
+        if (layer / name).is_symlink()
+    ]
+    if problems:
+        raise Refused("\n".join(problems))
+    return spec
+
+
+def apply(tree, layer):
+    """Check every change first and write only when all of them fit."""
+    spec = load_layer(layer)
+    tree = tree.resolve()
+    problems = []
+
+    def target(name):
+        path = tree / name
+        # Upstream must not be able to redirect a write through a link.
+        if path.resolve() != path:
+            problems.append(f"{name}: is reached through a link")
+            return None
+        return path
+
+    def text_of(name):
+        path = target(name)
+        if path is None:
+            return None, None
+        if not path.is_file():
+            problems.append(f"{name}: no such file upstream")
+            return None, None
+        return path, path.read_bytes().decode()
+
+    for name, lines in spec["expect"].items():
+        _, text = text_of(name)
+        if text is not None:
+            have = text.splitlines()
+            problems += [f"{name}: expected line not found: {line}" for line in lines if have.count(line) != 1]
+
+    forbidden = re.compile(rf"<string>[^<]*\b{re.escape(spec['name_that_must_not_remain'])}\b[^<]*</string>")
+    rewritten = {}
+    for name, pairs in spec["words"].items():
+        path, text = text_of(name)
+        if text is None:
+            continue
+        for old, new in pairs:
+            if text.count(old) != 1:
+                problems.append(f"{name}: expected once, found {text.count(old)} times: {old!r}")
+            else:
+                text = text.replace(old, new)
+        problems += [f"{name}: still shows the upstream name: {match}" for match in forbidden.findall(text)]
+        rewritten[path] = text
+
+    for name in spec["pictures"]:
+        path = target(name)
+        if path is not None and not path.is_file():
+            problems.append(f"{name}: no such file upstream")
+    for name in spec["new"]:
+        path = target(name)
+        if path is not None and (path.exists() or not path.parent.is_dir()):
+            problems.append(f"{name}: upstream has this file now, or lost its folder")
+    for folder in spec["folders"]:
+        path = target(folder)
+        if path is not None and not (path / "Contents.json").is_file():
+            problems.append(f"{folder}: no such folder upstream")
+
+    if problems:
+        raise Refused("\n".join(problems))
+
+    for path, text in rewritten.items():
+        path.write_bytes(text.encode())
+    for folder in spec["folders"]:
+        shutil.rmtree(tree / folder)
+        (tree / folder).mkdir()
+    copied = list(spec["new"]) + list(spec["pictures"])
+    copied += [f"{folder}/{name}" for folder, names in spec["folders"].items() for name in names]
+    for name in copied:
+        shutil.copyfile(layer / "files" / name, tree / name)
+    print(f"layer applied: {len(copied)} files, {sum(map(len, spec['words'].values()))} strings")
+
+
+def swift_pins(text):
+    return {
+        (pin["identity"].lower(), pin["location"].lower(), pin["state"]["revision"])
+        for pin in json.loads(text)["pins"]
+    }
+
+
+def check_locks(tree):
+    """After the build: nothing was resolved that the upstream lock files do not name."""
+    problems = []
+    changed = git(tree, "diff", "--name-only", "HEAD", "--", "pubspec.lock", "*/pubspec.lock")
+    problems += [f"{name}: changed during the build" for name in changed.split()]
+    for name in git(tree, "ls-files", "--", "*Package.resolved").splitlines():
+        path = tree / name
+        if not path.is_file():
+            problems.append(f"{name}: removed during the build")
+        elif not swift_pins(path.read_text()) <= swift_pins(git(tree, "show", f"HEAD:{name}")):
+            problems.append(f"{name}: a dependency was added or moved")
+    new = git(tree, "ls-files", "--others", "--exclude-standard", "--", "*Package.resolved", "*pubspec.lock")
+    problems += [f"{name}: a lock file upstream does not have" for name in new.splitlines()]
+    if problems:
+        raise Refused("\n".join(problems))
+    print("lock files: unchanged")
+
+
+def check_app(app, build_number, pin, layer):
+    """After the build: the app carries our identifiers, name and numbers."""
+    want = load_layer(layer)["app"]
+
+    def info(bundle):
+        with (bundle / "Info.plist").open("rb") as handle:
+            return plistlib.load(handle)
+
+    problems = []
+    main = info(app)
+    expected = {
+        "CFBundleIdentifier": want["identifier"],
+        "CFBundleName": want["name"],
+        "CFBundleDisplayName": want["name"],
+        "CFBundleShortVersionString": version(pin),
+        "CFBundleVersion": build_number,
+    }
+    for key, value in expected.items():
+        if main.get(key) != value:
+            problems.append(f"{app.name}: {key} is {main.get(key)!r}, expected {value!r}")
+    found = sorted(info(path)["CFBundleIdentifier"] for path in app.rglob("*.appex"))
+    wanted = sorted(f"{want['identifier']}.{suffix}" for suffix in want["extensions"])
+    if found != wanted:
+        problems.append(f"{app.name}: extensions are {found}, expected {wanted}")
+    if problems:
+        raise Refused("\n".join(problems))
+    print(f"app: {want['identifier']} {version(pin)} ({build_number}), {len(found)} extensions")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="command", required=True)
+    for name, arguments in {
+        "fetch": ["dest"],
+        "version": [],
+        "apply": ["tree"],
+        "check-locks": ["tree"],
+        "check-app": ["app", "build_number"],
+    }.items():
+        command = commands.add_parser(name)
+        for argument in arguments:
+            command.add_argument(argument)
+        command.add_argument("--pin", default=ROOT / "upstream.json")
+        command.add_argument("--layer", default=ROOT / "mobile")
+    args = parser.parse_args()
+    try:
+        if args.command == "fetch":
+            fetch(Path(args.dest), read_pin(args.pin))
+        elif args.command == "version":
+            print(version(read_pin(args.pin)))
+        elif args.command == "apply":
+            apply(Path(args.tree), Path(args.layer))
+        elif args.command == "check-locks":
+            check_locks(Path(args.tree))
+        else:
+            check_app(Path(args.app), args.build_number, read_pin(args.pin), Path(args.layer))
+    except Refused as error:
+        print(error, file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

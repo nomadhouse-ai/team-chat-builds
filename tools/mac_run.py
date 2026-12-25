@@ -244,9 +244,13 @@ class Run:
         for tool in self.tools():
             if f"TeamIdentifier={TEAM}" not in sh("codesign", "--display", "--verbose=4", tool).stderr:
                 raise Failed(f"{tool.name} is not signed by our team")
+        # Asks Apple for the ticket, whatever Gatekeeper on this machine is set to.
+        sh("codesign", "--verify", "--strict", "-R", "=notarized", "--check-notarization", self.app)
         assessed = sh("spctl", "--assess", "--type", "execute", "--verbose=4", self.app, check=False)
         said = (assessed.stderr + assessed.stdout).strip()
-        if assessed.returncode or "source=Notarized Developer ID" not in said:
+        if "security disabled" in said:
+            self.person.append("Gatekeeper is switched off on GitHub's machine; a person sees the app open without a warning.")
+        elif assessed.returncode or "source=Notarized Developer ID" not in said:
             raise Failed(f"Gatekeeper does not accept the app: {said}")
         sh("xcrun", "stapler", "validate", self.app)
         image = sh("xcrun", "stapler", "validate", self.source, check=False)

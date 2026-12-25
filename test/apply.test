@@ -863,6 +863,21 @@ class AndroidWorkflow(unittest.TestCase):
         self.assertEqual(self.permissions("android-build"), ["contents: read"])
         self.assertEqual(self.permissions("android-attest"), ["attestations: write", "id-token: write"])
 
+    def test_a_change_to_the_mac_app_alone_skips_the_heavy_steps(self):
+        job = self.jobs["android-build"]
+        self.assertIn("python3 tools/affected.py phone", job)
+        self.assertIn("fetch-depth: 2", job)
+        steps = re.split(r"^      - ", job.partition("    steps:\n")[2], flags=re.M)[1:]
+        after = [step for step in steps if "checkout@" not in step and "affected.py" not in step]
+        self.assertTrue(after)
+        for step in after:
+            self.assertIn("steps.changes.outputs.build != 'false'", step, step.splitlines()[0])
+        sys.path.insert(0, str(ROOT / "tools"))
+        from affected import affected
+
+        self.assertFalse(affected("mac", [".github/workflows/build-android.yml"]))
+        self.assertTrue(affected("phone", [".github/workflows/build-android.yml"]))
+
     def test_job_names_are_our_own(self):
         # Branch protection goes by job name: two workflows must not share one.
         others = set()

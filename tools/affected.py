@@ -15,7 +15,10 @@ NEITHER = (
     "tools/watch.py", "tools/risk.py", "test/watch.test", "skip.txt",
 )
 ONLY = {
-    "phone": ("mobile/", "upstream.json", "test/apply.test", ".github/workflows/build-ios.yml"),
+    "phone": (
+        "mobile/", "upstream.json", "test/apply.test", ".github/workflows/build-ios.yml",
+        ".github/workflows/build-android.yml",
+    ),
     "mac": (
         "mac/", "tools/mac.py", "tools/mac_run.py", "tools/mac_ui.js", "test/mac.test",
         "test/mac-skipped-page-tests.txt", ".github/workflows/build-mac.yml", ".github/workflows/trial-mac.yml",

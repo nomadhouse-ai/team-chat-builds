@@ -1,0 +1,5 @@
+# Upstream files a person reads before a new version ships, beside those the plan's watch already counts.
+# They build a notification: a new place for message text would pass our patch and its tests.
+ios/NotificationService/NotificationService.swift
+ios/BuzzPushKit/Sources/BuzzPushKit/BuzzCommunicationNotification.swift
+ios/BuzzPushKit/Sources/BuzzPushKit/BuzzNotificationEnrichmentOperation.swift

@@ -293,6 +293,30 @@ class Apply(Temp):
         self.assertEqual(snapshot(copy), applied)
 
 
+def risk_list():
+    return [line for line in (LAYER / "risk.txt").read_text().splitlines() if line and not line.startswith("#")]
+
+
+class Risk(unittest.TestCase):
+    """Block can put message text on the lock screen from a new place; our patch would still fit."""
+
+    def test_the_files_that_make_a_notification_are_listed(self):
+        kit = "ios/BuzzPushKit/Sources/BuzzPushKit/"
+        self.assertEqual(
+            risk_list(),
+            [
+                "ios/NotificationService/NotificationService.swift",
+                kit + "BuzzCommunicationNotification.swift",
+                kit + "BuzzNotificationEnrichmentOperation.swift",
+            ],
+        )
+
+    @unittest.skipUnless(os.environ.get("UPSTREAM_DIR"), "UPSTREAM_DIR is not set")
+    def test_every_listed_file_is_in_the_pinned_source(self):
+        for name in risk_list():
+            self.assertTrue((Path(os.environ["UPSTREAM_DIR"]) / name).is_file(), name)
+
+
 class Pin(Temp):
     def setUp(self):
         super().setUp()

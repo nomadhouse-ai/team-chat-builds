@@ -69,7 +69,7 @@ def load_layer(layer):
     ours = [*spec["new"], *spec["pictures"], *spec["tests"], *spec["settings"], *spec["replace"]]
     for folder, names in spec["folders"].items():
         ours += [f"{folder}/{name}" for name in names]
-    listed = {"layer.json", *spec["patches"]} | {f"files/{name}" for name in ours}
+    listed = {"layer.json", "risk.txt", *spec["patches"]} | {f"files/{name}" for name in ours}
     present = {
         path.relative_to(layer).as_posix()
         for path in layer.rglob("*")

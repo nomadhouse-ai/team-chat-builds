@@ -8,7 +8,7 @@ final class NomadHubQuietSenderTests: XCTestCase {
   func testTheQuietSenderShowsNoText() {
     let shown = resolution(from: NomadHubQuietSender.pubkey, content: "private words")
 
-    XCTAssertEqual(shown?.title, "Сафонов")
+    XCTAssertEqual(shown?.title, "Profile Name")
     XCTAssertEqual(shown?.body, "Ответил")
   }
 

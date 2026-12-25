@@ -1,18 +1,16 @@
 diff --git a/ios/BuzzPushKit/Sources/BuzzPushKit/BuzzPushNotificationResolver.swift b/ios/BuzzPushKit/Sources/BuzzPushKit/BuzzPushNotificationResolver.swift
-index 6eee9b1..6980b08 100644
+index 6eee9b1..38b81b0 100644
 --- a/ios/BuzzPushKit/Sources/BuzzPushKit/BuzzPushNotificationResolver.swift
 +++ b/ios/BuzzPushKit/Sources/BuzzPushKit/BuzzPushNotificationResolver.swift
-@@ -733,9 +733,12 @@ public final class BuzzPushNotificationResolver: BuzzPushNotificationResolving {
+@@ -733,9 +733,11 @@ public final class BuzzPushNotificationResolver: BuzzPushNotificationResolving {
      let ordinaryName = profile?.displayName.flatMap {
        $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0
      }
 +    // NomadHub: this sender's notification never carries the message text.
 +    let quiet = event.pubkey.lowercased() == NomadHubQuietSender.pubkey
      return BuzzPushResolution(
--      title: ordinaryName ?? verifiedLabel ?? profile?.displayName ?? "",
+       title: ordinaryName ?? verifiedLabel ?? profile?.displayName ?? "",
 -      body: body,
-+      title: quiet
-+        ? NomadHubQuietSender.title : ordinaryName ?? verifiedLabel ?? profile?.displayName ?? "",
 +      body: quiet ? NomadHubQuietSender.body : body,
        subtitle: channel.flatMap {
          channelDisplayName(channel: $0, currentUser: community.pubkey?.lowercased())

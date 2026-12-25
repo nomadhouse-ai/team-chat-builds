@@ -39,7 +39,9 @@ jobs:
           if pnpm exec vitest run src/features/messages/follow-up-persistence -t 'nomadhub:' > "$RUNNER_TEMP/red-pages.log" 2>&1; then
             echo "::error::passed without the patch"; exit 1
           fi
-          grep -E "Tests +1 failed" "$RUNNER_TEMP/red-pages.log" || { tail -n 60 "$RUNNER_TEMP/red-pages.log"; exit 1; }
+          # The report is coloured even in a file; the colour codes are taken out before reading it.
+          sed $'s/\e\\[[0-9;]*m//g' "$RUNNER_TEMP/red-pages.log" | grep -E "Tests +1 failed" \
+            || { tail -n 60 "$RUNNER_TEMP/red-pages.log"; exit 1; }
       - name: Our tests fail on upstream's code
         working-directory: ${{ runner.temp }}/upstream
         run: |

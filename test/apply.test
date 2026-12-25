@@ -68,6 +68,10 @@ class Apply(Temp):
         spec = layer_list()
         for name, lines in spec["expect"].items():
             write(self.tree / name, "\n".join(lines) + "\n")
+        write(
+            self.tree / spec["product"]["named_in"],
+            '\tPRODUCT_NAME = "$(TARGET_NAME)";\n' + f"\tPRODUCT_NAME = {spec['product']['name']};\n" * 3,
+        )
         for name, pairs in spec["words"].items():
             write(self.tree / name, "".join(f"\t{old}\n" for old, _ in pairs))
         for name in spec["pictures"]:
@@ -107,6 +111,12 @@ class Apply(Temp):
         before = snapshot(self.tree)
         self.assert_refused(self.apply(), PLIST)
         self.assertEqual(snapshot(self.tree), before)
+
+    def test_renamed_upstream_product_is_refused(self):
+        named_in = layer_list()["product"]["named_in"]
+        path = self.tree / named_in
+        path.write_text(path.read_text().replace("= Buzz;", "= Hive;"))
+        self.assert_refused(self.apply(), named_in)
 
     def test_missing_override_point_is_refused(self):
         path = self.tree / "ios/Flutter/Release.xcconfig"
@@ -155,7 +165,7 @@ class Apply(Temp):
     def test_pinned_source(self):
         source = Path(os.environ["UPSTREAM_DIR"])
         spec = layer_list()
-        names = [*spec["expect"], *spec["words"], *spec["pictures"]]
+        names = [*spec["expect"], *spec["words"], *spec["pictures"], spec["product"]["named_in"]]
         copy = self.tmp / "sparse"
         for name in names:
             (copy / name).parent.mkdir(parents=True, exist_ok=True)
@@ -276,7 +286,7 @@ class App(Temp):
             plistlib.dump({"CFBundleIdentifier": identifier, **more}, handle, fmt=plistlib.FMT_BINARY)
 
     def make(self, identifier="ai.nomadhouse.team", name="NomadHub", extra=None):
-        app = self.tmp / "Runner.app"
+        app = self.tmp / "NomadHub.app"
         version = run("version").stdout.strip()
         self.bundle(
             app, identifier, CFBundleName=name, CFBundleDisplayName=name,
@@ -292,10 +302,19 @@ class App(Temp):
 
     def test_refusals(self):
         for change in ({"identifier": "xyz.block.buzz.mobile"}, {"name": "Buzz"}, {"extra": "Other"}):
-            shutil.rmtree(self.tmp / "Runner.app", ignore_errors=True)
+            shutil.rmtree(self.tmp / "NomadHub.app", ignore_errors=True)
             self.assertNotEqual(run("check-app", self.make(**change), "7").returncode, 0, change)
-        shutil.rmtree(self.tmp / "Runner.app")
+        shutil.rmtree(self.tmp / "NomadHub.app")
         self.assertNotEqual(run("check-app", self.make(), "8").returncode, 0)
+
+    def test_missing_app_is_one_line(self):
+        result = run("check-app", self.tmp / "Buzz.app", "7")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(len(result.stderr.strip().splitlines()), 1, result.stderr)
+        self.assertIn("Buzz.app", result.stderr)
+
+    def test_product_name_is_listed_once(self):
+        self.assertEqual(run("product").stdout, layer_list()["product"]["name"] + "\n")
 
 
 class Pictures(unittest.TestCase):

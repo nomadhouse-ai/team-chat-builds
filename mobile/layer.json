@@ -53,6 +53,11 @@
     ]
   },
 
+  "product": {
+    "name": "Buzz",
+    "named_in": "ios/Runner.xcodeproj/project.pbxproj"
+  },
+
   "app": {
     "identifier": "ai.nomadhouse.team",
     "name": "NomadHub",

@@ -21,11 +21,11 @@ Builds our team chat app for iPhone, NomadHub, from [block/buzz-mobile](https://
 
 ## Check where a build came from
 
-Builds from `main` carry a GitHub provenance attestation. Download the `runner-app` artifact, then:
+Builds from `main` carry a GitHub provenance attestation. Download the `nomadhub-app` artifact, then:
 
 ```sh
 shasum -a 256 -c SHA256SUMS
-gh attestation verify Runner.app.zip --repo nomadhouse-ai/team-chat-builds \
+gh attestation verify NomadHub.app.zip --repo nomadhouse-ai/team-chat-builds \
   --signer-workflow nomadhouse-ai/team-chat-builds/.github/workflows/build-ios.yml \
   --source-ref refs/heads/main --source-digest COMMIT --deny-self-hosted-runners
 ```

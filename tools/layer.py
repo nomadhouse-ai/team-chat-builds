@@ -129,6 +129,14 @@ def apply(tree, layer):
         problems += [f"{name}: still shows the upstream name: {match}" for match in forbidden.findall(text)]
         rewritten[path] = text
 
+    # The build leaves the app under upstream's product name; other targets take theirs from the target.
+    product = spec["product"]
+    _, text = text_of(product["named_in"])
+    if text is not None:
+        names = sorted(set(re.findall(r'PRODUCT_NAME = "?([^"$;]+)"?;', text)))
+        if names != [product["name"]]:
+            problems.append(f"{product['named_in']}: the app is no longer named {product['name']}, found {names}")
+
     for name in spec["pictures"]:
         path = target(name)
         if path is not None and not path.is_file():
@@ -187,8 +195,11 @@ def check_app(app, build_number, pin, layer):
     want = load_layer(layer)["app"]
 
     def info(bundle):
-        with (bundle / "Info.plist").open("rb") as handle:
-            return plistlib.load(handle)
+        try:
+            with (bundle / "Info.plist").open("rb") as handle:
+                return plistlib.load(handle)
+        except (OSError, plistlib.InvalidFileException):
+            raise Refused(f"{bundle}: no app here, or its Info.plist cannot be read") from None
 
     problems = []
     main = info(app)
@@ -217,6 +228,7 @@ def main():
     for name, arguments in {
         "fetch": ["dest"],
         "version": [],
+        "product": [],
         "apply": ["tree"],
         "check-locks": ["tree"],
         "check-app": ["app", "build_number"],
@@ -232,6 +244,8 @@ def main():
             fetch(Path(args.dest), read_pin(args.pin))
         elif args.command == "version":
             print(version(read_pin(args.pin)))
+        elif args.command == "product":
+            print(load_layer(Path(args.layer))["product"]["name"])
         elif args.command == "apply":
             apply(Path(args.tree), Path(args.layer))
         elif args.command == "check-locks":

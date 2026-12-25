@@ -573,7 +573,8 @@ class Workflow(unittest.TestCase):
 
     def test_rights(self):
         self.assertIn("\npermissions: {}\n", self.head)
-        self.assertEqual(sorted(self.jobs), ["attest", "build", "layer"])
+        self.assertEqual(sorted(self.jobs), ["attest", "build", "layer", "report"])
+        self.assertEqual(self.permissions("report"), ["statuses: write"])
         self.assertEqual(self.permissions("layer"), ["contents: read"])
         self.assertEqual(self.permissions("build"), ["contents: read"])
         self.assertEqual(self.permissions("attest"), ["attestations: write", "id-token: write"])
@@ -610,7 +611,7 @@ class Workflow(unittest.TestCase):
         self.assertIn("testTheQuietSenderShowsNoText]' failed", job)
 
     def test_actions_are_pinned(self):
-        uses = re.findall(r"uses: (.*)", self.text)
+        uses = re.findall(r"^\s*(?:- )?uses: (.*)", self.text, re.M)
         self.assertTrue(uses)
         for value in uses:
             self.assertRegex(value, r"^actions/[a-z-]+@[0-9a-f]{40} # v\d+\.\d+\.\d+$")

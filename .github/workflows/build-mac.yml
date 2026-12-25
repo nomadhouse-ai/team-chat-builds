@@ -234,3 +234,27 @@ jobs:
           subject-path: |
             dist/NomadHub.app.zip
             dist/build.json
+
+  mac-report:
+    # Runs started by hand do not count as a pull request's checks, so a branch the watch opened gets
+    # commit statuses of the same names. No upstream code runs here.
+    needs: [mac-tests, mac-build, mac-run]
+    if: always() && github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/upstream/')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      statuses: write
+    steps:
+      - name: Say what each job came to
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          MAC_TESTS: ${{ needs.mac-tests.result }}
+          MAC_BUILD: ${{ needs.mac-build.result }}
+          MAC_RUN: ${{ needs.mac-run.result }}
+        run: |
+          for pair in "mac-tests=$MAC_TESTS" "mac-build=$MAC_BUILD" "mac-run=$MAC_RUN"; do
+            state=failure
+            if [ "${pair#*=}" = success ]; then state=success; fi
+            gh api "repos/$GITHUB_REPOSITORY/statuses/$GITHUB_SHA" -f context="${pair%%=*}" -f state="$state" -f target_url="$RUN" >/dev/null
+          done

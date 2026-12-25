@@ -141,3 +141,26 @@ jobs:
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: dist/NomadHub.app.zip
+
+  report:
+    # Runs started by hand do not count as a pull request's checks, so a branch the watch opened gets
+    # commit statuses of the same names. No upstream code runs here.
+    needs: [layer, build]
+    if: always() && github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/upstream/')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      statuses: write
+    steps:
+      - name: Say what each job came to
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          LAYER: ${{ needs.layer.result }}
+          BUILD: ${{ needs.build.result }}
+        run: |
+          for pair in "layer=$LAYER" "build=$BUILD"; do
+            state=failure
+            if [ "${pair#*=}" = success ]; then state=success; fi
+            gh api "repos/$GITHUB_REPOSITORY/statuses/$GITHUB_SHA" -f context="${pair%%=*}" -f state="$state" -f target_url="$RUN" >/dev/null
+          done

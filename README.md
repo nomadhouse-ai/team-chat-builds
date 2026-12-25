@@ -95,6 +95,8 @@ always builds both, because signing takes the archive of the last green run ther
 - For each it opens a pull request labelled `upstream` with the pin moved, a report a script counted
   (`tools/risk.py`: keys, sign-in, updates, rights, dependencies, build scripts, `relayed-from`, new outside
   addresses, our patched and listed files), the code difference as a run artifact, and starts both builds.
+  Runs started this way are not the pull request's checks, so a last job of each build, which runs no upstream
+  code, leaves commit statuses with the names of the required checks.
 - A red run is the alarm: a source did not answer, a pinned tag moved, a security advisory appeared, or a
   pull request could not be opened. Silence from GitHub or the App Store is never read as "nothing new".
 - It never merges and cannot sign. To leave a version or an advisory out, add a line with the reason to

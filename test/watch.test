@@ -329,6 +329,39 @@ class Risk(Temp):
         self.assertIn("lib/extensions.dart", patched)
 
 
+class Report(unittest.TestCase):
+    """Runs started by hand are not a pull request's checks, so they leave statuses of the same names."""
+
+    def job(self, workflow, name):
+        text = (ROOT / ".github/workflows" / workflow).read_text()
+        return re.split(r"(?m)^  (?=[a-z-]+:$|# )", text.split(f"\n  {name}:\n")[1])[0]
+
+    def test_a_status_for_every_required_check(self):
+        for workflow, name, checks in (
+            ("build-ios.yml", "report", ["layer", "build"]),
+            ("build-mac.yml", "mac-report", ["mac-tests", "mac-build", "mac-run"]),
+        ):
+            job = self.job(workflow, name)
+            self.assertIn(f"needs: [{', '.join(checks)}]", job)
+            for check in checks:
+                variable = check.upper().replace("-", "_")
+                self.assertIn(f"{variable}: ${{{{ needs.{check}.result }}}}", job)
+                self.assertIn(f'"{check}=${variable}"', job)
+
+    def test_only_for_the_watchs_branches_and_without_upstream_code(self):
+        for workflow, name in (("build-ios.yml", "report"), ("build-mac.yml", "mac-report")):
+            job = self.job(workflow, name)
+            self.assertIn(
+                "if: always() && github.event_name == 'workflow_dispatch' && "
+                "startsWith(github.ref, 'refs/heads/upstream/')", job
+            )
+            self.assertIn("    permissions:\n      statuses: write\n    steps:", job)
+            for word in ("checkout", "- uses:", "python", "tools/"):
+                self.assertNotIn(word, job)
+            # Only success is success: skipped and cancelled jobs are failures.
+            self.assertIn('state=failure\n            if [ "${pair#*=}" = success ]; then state=success; fi', job)
+
+
 class Workflow(unittest.TestCase):
     """The watch proposes. It cannot merge, sign or run upstream's code."""
 
@@ -350,7 +383,7 @@ class Workflow(unittest.TestCase):
             self.assertNotIn(word, self.text)
 
     def test_actions_are_pinned(self):
-        uses = re.findall(r"uses: (.*)", self.text)
+        uses = re.findall(r"^\s*(?:- )?uses: (.*)", self.text, re.M)
         self.assertTrue(uses)
         for value in uses:
             self.assertRegex(value, r"^actions/[a-z-]+@[0-9a-f]{40} # v\d+\.\d+\.\d+$")

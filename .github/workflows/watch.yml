@@ -99,7 +99,8 @@ jobs:
           # Without the pull request the branch goes too, so that the next hour tries again.
           gh pr create --base main --head "$BRANCH" --title "Upstream $PLATFORM $TAG" --label upstream \
             --body-file "$RUNNER_TEMP/out/body.md" || { git push -q origin --delete "$BRANCH"; exit 1; }
-          # A pull request opened by Actions starts no checks by itself.
+          # A pull request opened by Actions starts no checks by itself; the builds' last jobs leave
+          # commit statuses of the required names.
           gh workflow run build-mac.yml --ref "$BRANCH"
           gh workflow run build-ios.yml --ref "$BRANCH"
 

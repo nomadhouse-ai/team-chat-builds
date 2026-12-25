@@ -11,6 +11,8 @@ import re
 import shutil
 import subprocess
 import sys
+import os
+import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -64,12 +66,28 @@ def fetch(dest, pin):
         raise Refused("upstream.json: checked out a different commit")
 
 
-def load_layer(layer):
+LISTS = ("new", "pictures", "patches", "tests", "settings")
+TABLES = ("expect", "words", "replace")
+
+
+def load_layer(layer, platform=None):
+    """What all builds share and, for a platform that has its own section, that too."""
     spec = json.loads((layer / "layer.json").read_text())
-    ours = [*spec["new"], *spec["pictures"], *spec["tests"], *spec["settings"], *spec["replace"]]
-    for folder, names in spec["folders"].items():
-        ours += [f"{folder}/{name}" for name in names]
-    listed = {"layer.json", "risk.txt", *spec["patches"]} | {f"files/{name}" for name in ours}
+    android = spec.pop("android")
+    listed = {"layer.json", "risk.txt"}
+    for section in (spec, android):
+        ours = [*section["new"], *section["pictures"], *section["tests"], *section["settings"], *section["replace"]]
+        for folder, names in section.get("folders", {}).items():
+            ours += [f"{folder}/{name}" for name in names]
+        listed |= {*section["patches"], *(f"files/{name}" for name in ours)}
+    if platform == "android":
+        for key, value in android.items():
+            if key in LISTS:
+                spec[key] = spec[key] + value
+            elif key in TABLES:
+                spec[key] = {**spec[key], **value}
+            else:
+                spec[key] = value
     present = {
         path.relative_to(layer).as_posix()
         for path in layer.rglob("*")
@@ -96,13 +114,13 @@ def patch_fits(tree, patch, reverse=False):
     return None
 
 
-def apply(tree, layer, tests_only=False):
+def apply(tree, layer, tests_only=False, platform=None):
     """Check every change first and write only when all of them fit.
 
     The first patch, the tests and the settings they name go in alone, so the
     build can see our tests fail before the rest of the layer is applied.
     """
-    spec = load_layer(layer)
+    spec = load_layer(layer, platform)
     tree, layer = tree.resolve(), layer.resolve()
     problems = []
 
@@ -297,6 +315,93 @@ def check_app(app, build_number, pin, layer):
     print(f"app: {want['identifier']} {version(pin)} ({build_number}), {len(found)} extensions")
 
 
+FIREBASE_SHAPES = {
+    "BUZZ_FIREBASE_APP_ID": r"1:(\d+):android:[0-9a-f]+",
+    "BUZZ_FIREBASE_API_KEY": r"AIza[0-9A-Za-z_-]{35}",
+    "BUZZ_FIREBASE_PROJECT_ID": r"[a-z][a-z0-9-]{4,28}[a-z0-9]",
+    "BUZZ_FIREBASE_SENDER_ID": r"\d{6,}",
+}
+
+
+def firebase(layer):
+    """The four Firebase values, or none while they are placeholders (empty).
+
+    They are not secret. Without them the app builds and has no notifications, so
+    such a build must not be signed.
+    """
+    values = load_layer(layer, "android")["firebase"]
+    if not any(values.values()):
+        return {}
+    problems = [
+        f"layer.json: {name} is missing or of the wrong shape"
+        for name, shape in FIREBASE_SHAPES.items()
+        if not re.fullmatch(shape, values.get(name, ""))
+    ]
+    app_id = re.fullmatch(FIREBASE_SHAPES["BUZZ_FIREBASE_APP_ID"], values.get("BUZZ_FIREBASE_APP_ID", ""))
+    if not problems and app_id[1] != values["BUZZ_FIREBASE_SENDER_ID"]:
+        problems.append("layer.json: BUZZ_FIREBASE_SENDER_ID is not the number in BUZZ_FIREBASE_APP_ID")
+    if problems:
+        raise Refused("\n".join(problems))
+    return values
+
+
+def android_env(layer):
+    settings = {**load_layer(layer, "android")["env"], **firebase(layer)}
+    return "".join(f"{key}={value}\n" for key, value in settings.items())
+
+
+def find_aapt2():
+    home = Path(os.environ.get("ANDROID_HOME", ""))
+    found = sorted(home.glob("build-tools/*/aapt2"), key=lambda p: [int(n) for n in re.findall(r"\d+", p.parent.name)])
+    if not found:
+        raise Refused("no aapt2 under ANDROID_HOME/build-tools")
+    return found[-1]
+
+
+def check_apk(apk, build_number, pin, layer, aapt2):
+    """After the build: the APK is ours, unsigned, and carries what the layer set."""
+    want = load_layer(layer, "android")["app"]
+    result = subprocess.run([str(aapt2), "dump", "badging", str(apk)], capture_output=True, text=True)
+    if result.returncode:
+        raise Refused(f"{apk.name}: aapt2 cannot read it: {result.stderr.strip()}")
+    badging = result.stdout
+
+    def value(pattern):
+        found = re.search(pattern, badging, re.M)
+        return found[1] if found else None
+
+    problems = []
+    for name, have, expected in (
+        ("package", value(r"^package: name='([^']*)'"), want["identifier"]),
+        ("versionCode", value(r"^package:.* versionCode='([^']*)'"), build_number),
+        ("versionName", value(r"^package:.* versionName='([^']*)'"), version(pin)),
+        ("label", value(r"^application-label:'([^']*)'"), want["name"]),
+        ("minSdkVersion", value(r"^(?:minSdkVersion|sdkVersion):'([^']*)'"), want["min_sdk"]),
+    ):
+        if have != expected:
+            problems.append(f"{apk.name}: {name} is {have!r}, expected {expected!r}")
+
+    with zipfile.ZipFile(apk) as archive:
+        names = archive.namelist()
+        # The processors our code is built for; a dependency may ship folders of its own.
+        abis = sorted({n.split("/")[1] for n in names if re.fullmatch(r"lib/[^/]+/libapp\.so", n)})
+        if abis != sorted(want["abis"]):
+            problems.append(f"{apk.name}: processors are {abis}, expected {sorted(want['abis'])}")
+        # Signing is ours and happens elsewhere: neither scheme may be present already.
+        signed = [n for n in names if re.fullmatch(r"META-INF/[^/]+\.(RSA|DSA|EC|SF)", n)]
+        if signed or b"APK Sig Block 42" in apk.read_bytes():
+            problems.append(f"{apk.name}: already signed {signed}")
+        for abi in abis:
+            program = f"lib/{abi}/libapp.so"
+            code = archive.read(program) if program in names else b""
+            problems += [f"{apk.name}/{program}: {v} is not compiled in" for v in want["compiled_in"] if v.encode() not in code]
+        table = archive.read("resources.arsc") if "resources.arsc" in names else b""
+        problems += [f"{apk.name}: {name} is not in its resources" for name, v in firebase(layer).items() if v.encode() not in table]
+    if problems:
+        raise Refused("\n".join(problems))
+    print(f"apk: {want['identifier']} {version(pin)} ({build_number}), {', '.join(abis)}")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -305,16 +410,23 @@ def main():
         "version": [],
         "product": [],
         "dart-defines": [],
+        "releasable": [],
+        "android-env": [],
         "apply-tests": ["tree"],
         "apply": ["tree"],
         "check-locks": ["tree"],
         "check-app": ["app", "build_number"],
+        "check-apk": ["apk", "build_number"],
     }.items():
         command = commands.add_parser(name)
         for argument in arguments:
             command.add_argument(argument)
         command.add_argument("--pin", default=ROOT / "upstream.json")
         command.add_argument("--layer", default=ROOT / "mobile")
+        if name in ("apply", "apply-tests"):
+            command.add_argument("--platform", choices=["android"])
+        if name == "check-apk":
+            command.add_argument("--aapt2")
     args = parser.parse_args()
     try:
         if args.command == "fetch":
@@ -326,7 +438,15 @@ def main():
         elif args.command == "dart-defines":
             print(json.dumps(load_layer(Path(args.layer))["dart_defines"]))
         elif args.command in ("apply", "apply-tests"):
-            apply(Path(args.tree), Path(args.layer), tests_only=args.command == "apply-tests")
+            tests_only = args.command == "apply-tests"
+            apply(Path(args.tree), Path(args.layer), tests_only=tests_only, platform=args.platform)
+        elif args.command == "releasable":
+            print("true" if firebase(Path(args.layer)) else "false")
+        elif args.command == "android-env":
+            print(android_env(Path(args.layer)), end="")
+        elif args.command == "check-apk":
+            aapt2 = args.aapt2 or find_aapt2()
+            check_apk(Path(args.apk), args.build_number, read_pin(args.pin), Path(args.layer), aapt2)
         elif args.command == "check-locks":
             check_locks(Path(args.tree))
         else:

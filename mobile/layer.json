@@ -38,6 +38,95 @@
     "BUZZ_PUSH_GATEWAY_URL": "https://push.nomadhouse.ai"
   },
 
+  "android": {
+    "expect": {
+      "android/app/build.gradle.kts": [
+        "    providers.environmentVariable(\"BUZZ_ANDROID_RELEASE_SIGNING\").orNull ?: \"upload-keystore\"",
+        "        \"google_app_id\" to providers.environmentVariable(\"BUZZ_FIREBASE_APP_ID\").orNull,",
+        "        \"google_api_key\" to providers.environmentVariable(\"BUZZ_FIREBASE_API_KEY\").orNull,",
+        "        \"project_id\" to providers.environmentVariable(\"BUZZ_FIREBASE_PROJECT_ID\").orNull,",
+        "        \"gcm_defaultSenderId\" to providers.environmentVariable(\"BUZZ_FIREBASE_SENDER_ID\").orNull,"
+      ]
+    },
+
+    "words": {
+      "android/app/build.gradle.kts": [
+        ["applicationId = \"xyz.block.buzz.mobile\"", "applicationId = \"ai.nomadhouse.team\""],
+        ["resValue(\"string\", \"app_name\", \"Buzz\")", "resValue(\"string\", \"app_name\", \"NomadHub\")"]
+      ],
+      "android/app/src/main/res/values/ic_launcher_background.xml": [
+        ["<color name=\"ic_launcher_background\">#000</color>", "<color name=\"ic_launcher_background\">#f8f7f3</color>"]
+      ]
+    },
+
+    "new": [
+      "android/app/src/main/res/mipmap-xxxhdpi/ic_launcher_monochrome.png"
+    ],
+
+    "pictures": [
+      "android/app/src/main/res/mipmap-mdpi/ic_launcher_foreground.png",
+      "android/app/src/main/res/mipmap-mdpi/ic_launcher.png",
+      "android/app/src/main/res/mipmap-mdpi/ic_launcher_round.png",
+      "android/app/src/main/res/mipmap-mdpi/launch_image.png",
+      "android/app/src/main/res/mipmap-hdpi/ic_launcher_foreground.png",
+      "android/app/src/main/res/mipmap-hdpi/ic_launcher.png",
+      "android/app/src/main/res/mipmap-hdpi/ic_launcher_round.png",
+      "android/app/src/main/res/mipmap-hdpi/launch_image.png",
+      "android/app/src/main/res/mipmap-xhdpi/ic_launcher_foreground.png",
+      "android/app/src/main/res/mipmap-xhdpi/ic_launcher.png",
+      "android/app/src/main/res/mipmap-xhdpi/ic_launcher_round.png",
+      "android/app/src/main/res/mipmap-xhdpi/launch_image.png",
+      "android/app/src/main/res/mipmap-xxhdpi/ic_launcher_foreground.png",
+      "android/app/src/main/res/mipmap-xxhdpi/ic_launcher.png",
+      "android/app/src/main/res/mipmap-xxhdpi/ic_launcher_round.png",
+      "android/app/src/main/res/mipmap-xxhdpi/launch_image.png",
+      "android/app/src/main/res/mipmap-xxxhdpi/ic_launcher_foreground.png",
+      "android/app/src/main/res/mipmap-xxxhdpi/ic_launcher.png",
+      "android/app/src/main/res/mipmap-xxxhdpi/ic_launcher_round.png",
+      "android/app/src/main/res/mipmap-xxxhdpi/launch_image.png"
+    ],
+
+    "replace": {
+      "android/app/src/main/res/drawable/ic_stat_buzz.xml": "8848cde6bfca329f642f55fe148de1751fd74aaa6fd63d5b883a3a36e1d8f99d",
+      "android/app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml": "647f62f76d8c5fea4d4423805048a2fb9771b1d4302a5443b9b871dc7242260e"
+    },
+
+    "patches": [
+      "android.patch"
+    ],
+
+    "tests": [
+      "test/nomadhub/quiet_sender_test.dart"
+    ],
+
+    "settings": [
+      "lib/shared/push/nomadhub_quiet_sender.dart"
+    ],
+
+    "env": {
+      "BUZZ_ANDROID_RELEASE_SIGNING": "external"
+    },
+
+    "firebase": {
+      "BUZZ_FIREBASE_APP_ID": "",
+      "BUZZ_FIREBASE_API_KEY": "",
+      "BUZZ_FIREBASE_PROJECT_ID": "",
+      "BUZZ_FIREBASE_SENDER_ID": ""
+    },
+
+    "app": {
+      "identifier": "ai.nomadhouse.team",
+      "name": "NomadHub",
+      "min_sdk": "29",
+      "abis": ["arm64-v8a", "armeabi-v7a"],
+      "compiled_in": [
+        "https://push.nomadhouse.ai",
+        "https://admin.nomadhouse.ai",
+        "cdcb0acaef06a8f9ef3afdadf5553d130ca94d04b52204b6e608710ff2614b95"
+      ]
+    }
+  },
+
   "words": {
     "ios/Runner/Info.plist": [
       ["<key>CFBundleName</key>\n\t<string>Buzz</string>",

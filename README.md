@@ -1,6 +1,6 @@
 # team-chat-builds
 
-Builds our team chat apps, NomadHub, from [block/buzz-mobile](https://github.com/block/buzz-mobile) (iPhone)
+Builds our team chat apps, NomadHub, from [block/buzz-mobile](https://github.com/block/buzz-mobile) (iPhone, Android)
 and [block/buzz-app](https://github.com/block/buzz-app) (Mac), both Apache-2.0, and a thin layer of our own.
 Not affiliated with Block. No upstream code is stored here, beyond the lines our patches quote.
 
@@ -42,6 +42,20 @@ gh attestation verify NomadHub.app.zip --repo nomadhouse-ai/team-chat-builds \
 
 To change the icon, replace the three PNG files in `mobile/files/ios/Runner/Assets.xcassets/AppIcon.appiconset/`
 (light, dark, tinted): 1024×1024, no alpha. The launch image and the welcome pictures are in `mobile/files/` too.
+
+## Android
+
+`mobile/layer.json` has an `android` section: what this build adds to the shared layer, and its own
+patch `mobile/android.patch`. `.github/workflows/build-android.yml` builds an unsigned release APK
+(`arm64-v8a` and `armeabi-v7a`). An APK installed from a link does not update itself, so urgent
+fixes are not promised on Android; a later Google Play release needs an AAB as well.
+
+Notifications need four Firebase values (`android.firebase` in `mobile/layer.json`). They are not
+secret. While they are empty the APK is built without notifications and gets no provenance note, so
+it cannot be signed. The signing key is never in this repository.
+
+Upstream has no lock or checksum file for its Gradle dependencies: they are resolved by the versions
+its build files name. Dart dependencies are locked.
 
 ## Mac
 

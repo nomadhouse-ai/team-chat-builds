@@ -11,7 +11,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          code=$(curl -sS -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $GH_TOKEN" -H 'Accept: application/vnd.github+json' "https://api.github.com/repos/block/buzz-mobile/actions/artifacts/null/zip")
+          code=$(curl -sS -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $GH_TOKEN" -H 'Accept: application/vnd.github+json' "https://api.github.com/repos/block/buzz-app/actions/artifacts/17822758048/zip")
           echo "artifact zip: $code"
           code=$(curl -sS -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $GH_TOKEN" 'https://api.github.com/repos/block/buzz-mobile/actions/runs?per_page=1')
           echo "runs list: $code"

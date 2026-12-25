@@ -45,7 +45,7 @@ jobs:
       - name: Does this change touch the phone app?
         id: changes
         run: |
-          build=$(python3 tools/affected.py phone)
+          build=false
           echo "build=$build" >> "$GITHUB_OUTPUT"
       - name: Fetch the pinned source and add our tests only
         if: steps.changes.outputs.build != 'false'

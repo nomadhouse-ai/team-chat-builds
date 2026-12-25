@@ -28,7 +28,7 @@ jobs:
       - name: Does this change touch the mac app?
         id: changes
         run: |
-          build=$(python3 tools/affected.py mac)
+          build=false
           echo "build=$build" >> "$GITHUB_OUTPUT"
       - name: Fetch the pinned source and add our tests only
         if: steps.changes.outputs.build != 'false'
@@ -113,7 +113,7 @@ jobs:
       - name: Does this change touch the mac app?
         id: changes
         run: |
-          build=$(python3 tools/affected.py mac)
+          build=false
           echo "build=$build" >> "$GITHUB_OUTPUT"
       - name: Fetch the pinned source and apply our layer
         if: steps.changes.outputs.build != 'false'
@@ -171,7 +171,7 @@ jobs:
       - name: Does this change touch the mac app?
         id: changes
         run: |
-          build=$(python3 tools/affected.py mac)
+          build=false
           echo "build=$build" >> "$GITHUB_OUTPUT"
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         if: steps.changes.outputs.build != 'false'

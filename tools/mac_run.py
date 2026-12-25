@@ -403,12 +403,14 @@ class Run:
         """Drive stock Buzz by its own buttons; the step it stopped at, or None."""
         for number, (needed, *command) in enumerate(steps, 1):
             done = self.ui(*command)
-            # A page does not always turn at the first press: press the step before again, then this one.
-            for _ in range(2):
-                if not needed or (done and done["found"]) or number == 1:
+            # A screen may still be drawing, and a page does not always turn at the first press:
+            # wait, press the step before again, then this one.
+            for _ in range(3):
+                if not needed or (done and done["found"]):
                     break
-                self.ui(*steps[number - 2][1:])
-                self.until(4, lambda: False, label)
+                if number > 1:
+                    self.ui(*steps[number - 2][1:])
+                self.until(8, lambda: False, label)
                 done = self.ui(*command)
             self.until(4, lambda: False, label)
             self.shot(f"{label}-{number}")

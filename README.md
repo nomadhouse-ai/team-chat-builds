@@ -79,3 +79,9 @@ gh workflow run trial-mac.yml -f dmg_url=ADDRESS -f dmg_sha256=SHA256
 
 The address is masked in the log. The report (`report.json`) lists what was checked, what macOS asked, and the
 steps a person still has to do.
+
+## Which pull requests build what
+
+A pull request that touches only the phone's files leaves the Mac jobs' heavy steps out, and the other way
+round; the checks still report green (`tools/affected.py`). Shared and new files build both. A push to `main`
+always builds both, because signing takes the archive of the last green run there.

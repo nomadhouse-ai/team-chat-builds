@@ -199,12 +199,14 @@ class Run:
         if anyone:
             partitions += f",apple:,unsigned:,teamid:{TEAM},cdhash:{self.cdhash}"
         for service in BLOCK_KEYS:
-            access = ["-A"] if anyone else ["-T", self.stock]
-            sh("security", "add-generic-password", *access, "-s", service, "-a", "human", "-w", self.key, self.keychain)
-            sh(
-                "security", "set-generic-password-partition-list", "-S", partitions,
-                "-s", service, "-a", "human", "-k", self.password, self.keychain,
-            )
+            self.add_record(service, ["-A"] if anyone else ["-T", self.stock], partitions)
+
+    def add_record(self, service, access, partitions):
+        sh("security", "add-generic-password", *access, "-s", service, "-a", "human", "-w", self.key, self.keychain)
+        sh(
+            "security", "set-generic-password-partition-list", "-S", partitions,
+            "-s", service, "-a", "human", "-k", self.password, self.keychain,
+        )
 
     def delete_block_key(self, check=True):
         for service in BLOCK_KEYS:
@@ -403,6 +405,15 @@ class Run:
         """Drive stock Buzz by its own buttons; the step it stopped at, or None."""
         for number, (needed, *command) in enumerate(steps, 1):
             done = self.ui(*command)
+            # A screen may still be drawing, and a page does not always turn at the first press:
+            # wait, press the step before again, then this one.
+            for _ in range(3):
+                if not needed or (done and done["found"]):
+                    break
+                if number > 1:
+                    self.ui(*steps[number - 2][1:])
+                self.until(8, lambda: False, label)
+                done = self.ui(*command)
             self.until(4, lambda: False, label)
             self.shot(f"{label}-{number}")
             if needed and not (done and done["found"]):
@@ -427,6 +438,8 @@ class Run:
         self.quit()
         if made:
             self.passed("Buzz's own record", "stock Buzz imported the key and saved it itself")
+            # A Mac that had Buzz from before 1.0 keeps a second record; its Sign out must remove both.
+            self.add_record(BLOCK_KEYS[1], ["-T", self.stock], f"apple-tool:,teamid:{BLOCK_TEAM}")
             return
         self.person.append(
             f"Importing the key into the old Buzz could not be driven (stopped at step {stopped or 'after the key'}); "
@@ -479,7 +492,7 @@ class Run:
             (True, "menu", "Buzz", "Buzz", "Settings…"),
             (False, "press", "Buzz", "Identity"),
             # The button is on the back of the identity card.
-            (False, "press", "Buzz", "More options"),
+            (True, "press", "Buzz", "More options"),
             (True, "press", "Buzz", "Remove from device"),
             (False, "press", "Buzz", "Copy private key"),
             (True, "press", "Buzz", "I have my key"),

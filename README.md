@@ -7,7 +7,8 @@ Not affiliated with Block. No upstream code is stored here, beyond the lines our
 | What | Where |
 |---|---|
 | Pinned upstream tag and commit | `upstream.json` |
-| Every string and picture we replace | `mobile/layer.json`, files in `mobile/files/` |
+| Every string, picture and file we replace or add, the push gateway | `mobile/layer.json`, files in `mobile/files/` |
+| Our differences in upstream's code | `mobile/nomadhub.patch`; their test in `mobile/tests.patch` |
 | Build (unsigned) | `.github/workflows/build-ios.yml` |
 | Tests | `test/apply.test` |
 
@@ -16,9 +17,13 @@ Not affiliated with Block. No upstream code is stored here, beyond the lines our
 1. Find the commit behind the tag (take the `^{}` line if there is one):
    `git ls-remote https://github.com/block/buzz-mobile 'refs/tags/TAG*'`
 2. Put the tag and the full SHA into `upstream.json` and open a pull request.
-3. A red build names the file that no longer fits. Read what upstream changed, then update
-   `mobile/layer.json`. To try it locally against a checkout of the new tag:
+3. A red build names the file that no longer fits: a line we expect, a file we replace whole
+   (`replace` holds its SHA-256) or a patch. Read what upstream changed, then update
+   `mobile/layer.json` or the patch. To try it locally against a checkout of the new tag:
    `UPSTREAM_DIR=/path/to/checkout test/apply.test`
+
+The build first adds our tests to upstream's code and requires them to fail, then applies the
+rest of the layer and requires them to pass.
 
 ## Check where a build came from
 

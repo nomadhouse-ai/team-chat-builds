@@ -4,6 +4,7 @@
 Standard library only. The layer is listed in mobile/layer.json.
 """
 import argparse
+import hashlib
 import json
 import plistlib
 import re
@@ -65,10 +66,10 @@ def fetch(dest, pin):
 
 def load_layer(layer):
     spec = json.loads((layer / "layer.json").read_text())
-    ours = list(spec["new"]) + list(spec["pictures"])
+    ours = [*spec["new"], *spec["pictures"], *spec["tests"], *spec["settings"], *spec["replace"]]
     for folder, names in spec["folders"].items():
         ours += [f"{folder}/{name}" for name in names]
-    listed = {"layer.json"} | {f"files/{name}" for name in ours}
+    listed = {"layer.json", "risk.txt", *spec["patches"]} | {f"files/{name}" for name in ours}
     present = {
         path.relative_to(layer).as_posix()
         for path in layer.rglob("*")
@@ -86,10 +87,23 @@ def load_layer(layer):
     return spec
 
 
-def apply(tree, layer):
-    """Check every change first and write only when all of them fit."""
+def patch_fits(tree, patch, reverse=False):
+    """None, or git's words for why the patch does not fit; they name the file and line."""
+    try:
+        git(tree, "apply", "--check", *(["--reverse"] if reverse else []), str(patch))
+    except Refused as error:
+        return str(error)
+    return None
+
+
+def apply(tree, layer, tests_only=False):
+    """Check every change first and write only when all of them fit.
+
+    The first patch, the tests and the settings they name go in alone, so the
+    build can see our tests fail before the rest of the layer is applied.
+    """
     spec = load_layer(layer)
-    tree = tree.resolve()
+    tree, layer = tree.resolve(), layer.resolve()
     problems = []
 
     def target(name):
@@ -108,6 +122,56 @@ def apply(tree, layer):
             problems.append(f"{name}: no such file upstream")
             return None, None
         return path, path.read_bytes().decode()
+
+    patches = []
+    for index, patch in enumerate(layer / name for name in spec["patches"]):
+        if tests_only and index:
+            break
+        names = re.findall(r"^\+\+\+ b/(.+)$", patch.read_text(), re.M)
+        if None in [target(name) for name in names]:
+            continue
+        if index == 0 and not tests_only and not patch_fits(tree, patch, reverse=True):
+            continue
+        if problem := patch_fits(tree, patch):
+            problems.append(f"{patch.name} no longer fits upstream: {problem}")
+        else:
+            patches.append(patch)
+
+    added = [*spec["tests"], *spec["settings"]]
+    for name in added:
+        path = target(name)
+        if path is None:
+            continue
+        if not path.parent.parent.is_dir():
+            problems.append(f"{name}: upstream lost its folder")
+        elif path.exists() and path.read_bytes() != (layer / "files" / name).read_bytes():
+            problems.append(f"{name}: upstream has this file now")
+
+    def put(names):
+        for patch in patches:
+            git(tree, "apply", str(patch))
+            # git skips, without failing, files outside the repository folder it finds.
+            if problem := patch_fits(tree, patch, reverse=True):
+                raise Refused(f"{patch.name}: did not apply ({problem})")
+        for name in names:
+            (tree / name).parent.mkdir(exist_ok=True)
+            shutil.copyfile(layer / "files" / name, tree / name)
+
+    if tests_only:
+        if problems:
+            raise Refused("\n".join(problems))
+        put(added)
+        print(f"tests applied: {len(added)} files, {len(patches)} patch")
+        return
+
+    for name, digest in spec["replace"].items():
+        path = target(name)
+        if path is None:
+            continue
+        if not path.is_file():
+            problems.append(f"{name}: no such file upstream")
+        elif hashlib.sha256(path.read_bytes()).hexdigest() != digest:
+            problems.append(f"{name}: upstream changed this file, which we replace whole")
 
     for name, lines in spec["expect"].items():
         _, text = text_of(name)
@@ -158,11 +222,11 @@ def apply(tree, layer):
     for folder in spec["folders"]:
         shutil.rmtree(tree / folder)
         (tree / folder).mkdir()
-    copied = list(spec["new"]) + list(spec["pictures"])
+    copied = [*spec["new"], *spec["pictures"], *spec["replace"], *added]
     copied += [f"{folder}/{name}" for folder, names in spec["folders"].items() for name in names]
-    for name in copied:
-        shutil.copyfile(layer / "files" / name, tree / name)
-    print(f"layer applied: {len(copied)} files, {sum(map(len, spec['words'].values()))} strings")
+    put(copied)
+    strings = sum(map(len, spec["words"].values()))
+    print(f"layer applied: {len(copied)} files, {strings} strings, {len(spec['patches'])} patches")
 
 
 def swift_pins(text):
@@ -183,6 +247,13 @@ def check_locks(tree):
             problems.append(f"{name}: removed during the build")
         elif not swift_pins(path.read_text()) <= swift_pins(git(tree, "show", f"HEAD:{name}")):
             problems.append(f"{name}: a dependency was added or moved")
+    # `swift test` writes a lock that upstream ignores: it may only repeat upstream's pins.
+    package = "ios/BuzzPushKit/Package.resolved"
+    if (tree / package).is_file():
+        locks = git(tree, "ls-files", "--", "*Package.resolved").splitlines()
+        pinned = set().union(*(swift_pins(git(tree, "show", f"HEAD:{name}")) for name in locks))
+        if not swift_pins((tree / package).read_text()) <= pinned:
+            problems.append(f"{package}: a dependency upstream does not pin")
     new = git(tree, "ls-files", "--others", "--exclude-standard", "--", "*Package.resolved", "*pubspec.lock")
     problems += [f"{name}: a lock file upstream does not have" for name in new.splitlines()]
     if problems:
@@ -217,6 +288,10 @@ def check_app(app, build_number, pin, layer):
     wanted = sorted(f"{want['identifier']}.{suffix}" for suffix in want["extensions"])
     if found != wanted:
         problems.append(f"{app.name}: extensions are {found}, expected {wanted}")
+    # What the layer sets must be in the programs, or the setting did nothing.
+    for program, values in want["compiled_in"].items():
+        code = (app / program).read_bytes() if (app / program).is_file() else b""
+        problems += [f"{app.name}/{program}: {value} is not compiled in" for value in values if value.encode() not in code]
     if problems:
         raise Refused("\n".join(problems))
     print(f"app: {want['identifier']} {version(pin)} ({build_number}), {len(found)} extensions")
@@ -229,6 +304,8 @@ def main():
         "fetch": ["dest"],
         "version": [],
         "product": [],
+        "dart-defines": [],
+        "apply-tests": ["tree"],
         "apply": ["tree"],
         "check-locks": ["tree"],
         "check-app": ["app", "build_number"],
@@ -246,8 +323,10 @@ def main():
             print(version(read_pin(args.pin)))
         elif args.command == "product":
             print(load_layer(Path(args.layer))["product"]["name"])
-        elif args.command == "apply":
-            apply(Path(args.tree), Path(args.layer))
+        elif args.command == "dart-defines":
+            print(json.dumps(load_layer(Path(args.layer))["dart_defines"]))
+        elif args.command in ("apply", "apply-tests"):
+            apply(Path(args.tree), Path(args.layer), tests_only=args.command == "apply-tests")
         elif args.command == "check-locks":
             check_locks(Path(args.tree))
         else:

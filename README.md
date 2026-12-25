@@ -62,3 +62,15 @@ After the build, `mac-run` starts the app on another fresh machine with a key ma
 it copies the key from Buzz's record, refuses programs, survives a Sign out in Buzz, runs no plugin from the
 data folder while stock Buzz does, and asks no address that is switched off. The app is signed ad hoc there
 with our rights file, so this says nothing about how the Keychain treats a Developer ID signature.
+
+## Trying the signed release before anyone's Mac
+
+`trial-mac` runs the signed disk image beside stock Buzz on a throwaway machine with a temporary key. It can
+be started once it is on `main` (GitHub's rule for hand-started workflows):
+
+```sh
+gh workflow run trial-mac.yml -f dmg_url=ADDRESS -f dmg_sha256=SHA256
+```
+
+The address is masked in the log. The report (`report.json`) lists what was checked, what macOS asked, and the
+steps a person still has to do.

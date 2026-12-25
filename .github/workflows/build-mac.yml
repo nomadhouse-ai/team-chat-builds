@@ -66,7 +66,10 @@ jobs:
           skip=$(grep -v '^#' "$GITHUB_WORKSPACE/test/mac-skipped-page-tests.txt" \
             | sed -e 's/[][\.^$*+?(){}|]/\\&/g' | paste -sd'|' -)
           pnpm exec vitest run src/features/messages/follow-up src/features/messages/QueuedFollowUps \
-            src/features/agents/service src/features/relay/threads -t "^(?!($skip)\$)"
+            src/features/agents/service src/features/relay/threads -t "^(?!($skip)\$)" \
+            --reporter=default --reporter=json --outputFile="$RUNNER_TEMP/pages.json"
+          python3 "$GITHUB_WORKSPACE/tools/mac.py" check-skips "$RUNNER_TEMP/pages.json" \
+            "$GITHUB_WORKSPACE/test/mac-skipped-page-tests.txt"
       - name: Tests of the patched code
         working-directory: ${{ runner.temp }}/upstream
         # Skipped, not edited: tests/pairing.rs is about the approvals NomadHub refuses, and two

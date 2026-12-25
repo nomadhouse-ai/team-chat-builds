@@ -274,6 +274,21 @@ def check_app(app, dist, layer):
     print(f"app: {want['identifier']} {version(layer)}, helpers {', '.join(found)}")
 
 
+def check_skips(report, listed):
+    """Every skipped test still exists and was skipped: a stale name could hide a new failure."""
+    names = [line for line in listed.read_text().splitlines() if line and not line.startswith("#")]
+    found = {
+        test["fullName"].strip(): test["status"]
+        for file in json.loads(report.read_text())["testResults"]
+        for test in file["assertionResults"]
+    }
+    problems = [f"{listed.name}: no test has this name any more: {name}" for name in names if name not in found]
+    problems += [f"{listed.name}: listed, but it ran: {name}" for name in names if found.get(name) in ("passed", "failed")]
+    if problems:
+        raise Refused("\n".join(problems))
+    print(f"skipped tests: all {len(names)} still exist")
+
+
 def build_info(layer, commit):
     return {
         "app": load(layer)["app"]["identifier"],
@@ -297,6 +312,7 @@ def main():
         "check-locks": ["tree"],
         "check-rights": ["plist"],
         "check-app": ["app", "dist"],
+        "check-skips": ["report", "listed"],
         "build-info": ["commit"],
     }.items():
         command = commands.add_parser(name)
@@ -322,6 +338,8 @@ def main():
             check_rights(Path(args.plist))
         elif args.command == "check-app":
             check_app(Path(args.app), Path(args.dist), layer)
+        elif args.command == "check-skips":
+            check_skips(Path(args.report), Path(args.listed))
         else:
             print(json.dumps(build_info(layer, args.commit), indent=2))
     except Refused as error:

@@ -216,6 +216,28 @@ class Apply(Temp):
         self.assertEqual(first.returncode, 0, first.stderr)
 
 
+class Skips(Temp):
+    def check(self, *tests):
+        listed = self.tmp / "skipped.txt"
+        listed.write_text("# why\nsends after Resume (manual: false)\n")
+        report = self.tmp / "pages.json"
+        results = [{"fullName": name, "status": status} for name, status in tests]
+        report.write_text(json.dumps({"testResults": [{"assertionResults": results}]}))
+        return run("check-skips", report, listed)
+
+    def test_a_listed_test_that_was_skipped_passes(self):
+        result = self.check(("sends after Resume (manual: false)", "skipped"), ("other", "passed"))
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_a_name_no_test_has_is_refused(self):
+        result = self.check(("sends after Resume (manual: true)", "passed"))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("sends after Resume (manual: false)", result.stderr)
+
+    def test_a_listed_test_that_ran_is_refused(self):
+        self.assertNotEqual(self.check(("sends after Resume (manual: false)", "passed")).returncode, 0)
+
+
 class Risk(unittest.TestCase):
     def test_every_file_to_read_again_is_one_we_patch(self):
         listed = [
@@ -520,6 +542,7 @@ class Workflow(unittest.TestCase):
             if line and not line.startswith("#")
         ]
         self.assertIn("test/mac-skipped-page-tests.txt", job)
+        self.assertIn('mac.py" check-skips "$RUNNER_TEMP/pages.json"', job)
         # A new skip is a decision someone sees: it has to be counted here too.
         self.assertEqual(len(skipped), 15)
         self.assertIn("Resume waits for the restarted request, then drains restored rows one turn at a time", skipped)

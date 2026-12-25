@@ -57,3 +57,8 @@ on the command line.
 To move to a new upstream tag, change `mac/upstream.json`, set `release` in `mac/layer.json` back to 1, and
 run `UPSTREAM_DIR=/path/to/checkout test/mac.test`. For another release on the same tag, raise `release`:
 the version is `X.Y.(Z×100+release)`, so 1.0.22 gives 1.0.2201.
+
+After the build, `mac-run` starts the app on another fresh machine with a key made there (`tools/mac_run.py`):
+it copies the key from Buzz's record, refuses programs, survives a Sign out in Buzz, runs no plugin from the
+data folder while stock Buzz does, and asks no address that is switched off. The app is signed ad hoc there
+with our rights file, so this says nothing about how the Keychain treats a Developer ID signature.

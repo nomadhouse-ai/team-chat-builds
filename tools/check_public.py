@@ -15,8 +15,9 @@ PATTERNS = {
 }
 
 
-# Upstream's identifier from before 1.0 reads like a machine name; our patches quote it.
-UPSTREAM_NAMES = ["dev.local.buzz.foundation"]
+# Upstream's identifier from before 1.0 reads like a machine name, and our patches quote it.
+# This machine's own loopback address names no server.
+HARMLESS = r"dev\.local\.buzz\.foundation|(?<![\w.])127\.0\.0\.1(?![\w.])"
 
 
 def files(root):
@@ -34,8 +35,7 @@ def main(root):
     found = []
     for path in files(root):
         text = path.read_bytes().decode("latin-1")
-        for name in UPSTREAM_NAMES:
-            text = text.replace(name, "")
+        text = re.sub(HARMLESS, "", text)
         for kind, pattern in PATTERNS.items():
             if re.search(pattern, text):
                 found.append(f"{path.relative_to(root)}: looks like a {kind}")

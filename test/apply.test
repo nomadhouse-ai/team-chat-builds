@@ -348,6 +348,13 @@ class Public(Temp):
         write(where / "b.txt", "dev." + "local\n")
         self.assertNotEqual(self.scan(where).returncode, 0)
 
+    def test_loopback_is_not_a_server_address(self):
+        where = self.tmp / "loopback"
+        write(where / "a.py", "server.bind(('127.0.0.1', 443))\n")
+        self.assertEqual(self.scan(where).returncode, 0)
+        write(where / "b.txt", "127.0.0." + "12\n")
+        self.assertNotEqual(self.scan(where).returncode, 0)
+
     def test_planted_leaks_are_refused(self):
         leaks = {
             "key": "-----BEGIN " + "PRIVATE KEY-----",

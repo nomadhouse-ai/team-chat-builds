@@ -51,7 +51,8 @@ To change the icon, replace the three PNG files in `mobile/files/ios/Runner/Asse
 
 A patch that no longer fits, or a change in a file we replace whole, makes the build red and names the file.
 The build first adds our tests to upstream's code and requires them to fail, then applies the rest of the layer.
-Upstream's pairing tests are skipped on the command line: NomadHub refuses what they test.
+Upstream's tests of what NomadHub refuses (program approvals, two that need an outside plugin) are skipped
+on the command line.
 
 To move to a new upstream tag, change `mac/upstream.json`, set `release` in `mac/layer.json` back to 1, and
 run `UPSTREAM_DIR=/path/to/checkout test/mac.test`. For another release on the same tag, raise `release`:

@@ -48,14 +48,18 @@ jobs:
         run: python3 tools/mac.py apply "$RUNNER_TEMP/upstream"
       - name: Tests of the patched code
         working-directory: ${{ runner.temp }}/upstream
-        # tests/pairing.rs is about the grants NomadHub refuses; it is skipped, not edited.
+        # Skipped, not edited: tests/pairing.rs is about the approvals NomadHub refuses, and two
+        # federated_identity::access tests need an outside plugin to run.
         run: |
           # All three run whatever happens, so one build names every failing test.
           status=0
           cargo test --locked --no-fail-fast -p buzz-credential-store || status=1
           cargo test --locked --no-fail-fast -p buzzodz-plugins --lib -- nomadhub_tests || status=1
           cargo test --locked --no-fail-fast -p Buzz --lib -- credential_service identity:: sign_out nomadhub_tests \
-            --skip credential_service::tests::pairing || status=1
+            --skip credential_service::tests::pairing \
+            --skip federated_identity::access::tests::a_granted_401_asks_the_session_route_once_before_answering \
+            --skip federated_identity::access::tests::native_grants_require_current_enabled_artifact_and_live_registration \
+            || status=1
           exit "$status"
 
   mac-build:

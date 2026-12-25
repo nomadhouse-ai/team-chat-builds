@@ -55,7 +55,7 @@ index 9e75ee3..4738215 100644
  }
  
 diff --git a/src-tauri/src/credential_service/owner.rs b/src-tauri/src/credential_service/owner.rs
-index 19168ed..3b72df9 100644
+index 5d0123a..ab5d6bd 100644
 --- a/src-tauri/src/credential_service/owner.rs
 +++ b/src-tauri/src/credential_service/owner.rs
 @@ -40,6 +40,8 @@ impl CredentialService {
@@ -67,12 +67,13 @@ index 19168ed..3b72df9 100644
          // A tool that names no relay pairs for the community open in Buzz.
          let (client, relay) = match params {
              [client] => (client, self.0.pairings.active()?),
-@@ -70,6 +72,8 @@ impl CredentialService {
+@@ -70,6 +72,9 @@ impl CredentialService {
          method: &str,
          params: &[String],
      ) -> Result<String, Failure> {
-+        // NomadHub: nothing approved earlier acts either.
-+        return Err(Failure::new("denied", "NomadHub does not let other programs act as you"));
++        // NomadHub: nothing approved earlier acts either. "revoked", as for any token this
++        // app no longer knows: an agent's process that has ended lands here too.
++        return Err(Failure::revoked());
          let (record, generation) = self.0.pairings.admit(token, self.human().await).await?;
          // A pairing restored from an earlier build may name a relay this one blocks.
          crate::relay_policy::allowed(&record.relay)

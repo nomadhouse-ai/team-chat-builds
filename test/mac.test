@@ -450,7 +450,15 @@ class Workflow(unittest.TestCase):
         job = self.jobs["mac-tests"]
         self.assertLess(job.index("mac.py apply-tests"), job.index("test result: FAILED"))
         self.assertLess(job.index("test result: FAILED"), job.index("mac.py apply "))
-        self.assertIn("--skip credential_service::tests::pairing", job)
+        # Every skipped test is named here, so that a new skip is a decision someone sees.
+        self.assertEqual(
+            re.findall(r"--skip (\S+)", job),
+            [
+                "credential_service::tests::pairing",
+                "federated_identity::access::tests::a_granted_401_asks_the_session_route_once_before_answering",
+                "federated_identity::access::tests::native_grants_require_current_enabled_artifact_and_live_registration",
+            ],
+        )
 
 
 if __name__ == "__main__":

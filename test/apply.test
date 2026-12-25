@@ -1,0 +1,400 @@
+#!/usr/bin/env python3
+"""Tests of the build layer and of the rules this repository holds itself to.
+
+No network and no upstream code: the upstream tree is faked from the layer list.
+Set UPSTREAM_DIR to a checkout of the pinned source to try the real files too.
+"""
+import json
+import os
+import plistlib
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+LAYER = ROOT / "mobile"
+TOOL = ROOT / "tools" / "layer.py"
+CHECK_PUBLIC = ROOT / "tools" / "check_public.py"
+WORKFLOW = ROOT / ".github" / "workflows" / "build-ios.yml"
+PLIST = "ios/Runner/Info.plist"
+RESOLVED = "ios/Runner.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved"
+
+
+def layer_list():
+    return json.loads((LAYER / "layer.json").read_text())
+
+
+def run(*args, script=TOOL):
+    return subprocess.run(
+        [sys.executable, str(script), *map(str, args)], capture_output=True, text=True
+    )
+
+
+def git(where, *args):
+    env = dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_SYSTEM=os.devnull)
+    who = ["-c", "user.name=test", "-c", "user.email=test"]
+    return subprocess.run(
+        ["git", "-C", str(where), *who, *args], check=True, capture_output=True, text=True, env=env
+    ).stdout.strip()
+
+
+def write(path, text):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text)
+
+
+def snapshot(where):
+    return {
+        str(p.relative_to(where)): p.read_bytes()
+        for p in sorted(where.rglob("*"))
+        if p.is_file() and ".git" not in p.parts
+    }
+
+
+class Temp(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp)
+
+
+class Apply(Temp):
+    def setUp(self):
+        super().setUp()
+        self.tree = self.tmp / "upstream"
+        spec = layer_list()
+        for name, lines in spec["expect"].items():
+            write(self.tree / name, "\n".join(lines) + "\n")
+        write(
+            self.tree / spec["product"]["named_in"],
+            '\tPRODUCT_NAME = "$(TARGET_NAME)";\n' + f"\tPRODUCT_NAME = {spec['product']['name']};\n" * 3,
+        )
+        for name, pairs in spec["words"].items():
+            write(self.tree / name, "".join(f"\t{old}\n" for old, _ in pairs))
+        for name in spec["pictures"]:
+            write(self.tree / name, "old picture")
+        for folder in spec["folders"]:
+            write(self.tree / folder / "Contents.json", "{}")
+            write(self.tree / folder / "old.png", "old picture")
+
+    def apply(self, layer=LAYER):
+        return run("apply", self.tree, "--layer", layer)
+
+    def assert_refused(self, result, name):
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn(name, result.stderr)
+
+    def test_applies(self):
+        result = self.apply()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        spec = layer_list()
+        for name in spec["new"] + spec["pictures"]:
+            self.assertEqual((self.tree / name).read_bytes(), (LAYER / "files" / name).read_bytes())
+        for folder, names in spec["folders"].items():
+            self.assertEqual(sorted(p.name for p in (self.tree / folder).iterdir()), sorted(names))
+        for name in spec["words"]:
+            self.assertNotRegex((self.tree / name).read_text(), r"\bBuzz\b")
+        self.assertIn("NomadHub", (self.tree / PLIST).read_text())
+
+    def test_second_run_is_refused_and_changes_nothing(self):
+        self.assertEqual(self.apply().returncode, 0)
+        before = snapshot(self.tree)
+        self.assert_refused(self.apply(), PLIST)
+        self.assertEqual(snapshot(self.tree), before)
+
+    def test_missing_line_names_the_file_and_changes_nothing(self):
+        path = self.tree / PLIST
+        path.write_text(path.read_text().replace("Face ID", "Touch ID"))
+        before = snapshot(self.tree)
+        self.assert_refused(self.apply(), PLIST)
+        self.assertEqual(snapshot(self.tree), before)
+
+    def test_renamed_upstream_product_is_refused(self):
+        named_in = layer_list()["product"]["named_in"]
+        path = self.tree / named_in
+        path.write_text(path.read_text().replace("= Buzz;", "= Hive;"))
+        self.assert_refused(self.apply(), named_in)
+
+    def test_missing_override_point_is_refused(self):
+        path = self.tree / "ios/Flutter/Release.xcconfig"
+        path.write_text(path.read_text().replace('#include? "AppOverrides.xcconfig"', ""))
+        self.assert_refused(self.apply(), "ios/Flutter/Release.xcconfig")
+
+    def test_new_upstream_text_with_the_name_is_refused(self):
+        with (self.tree / PLIST).open("a") as handle:
+            handle.write("\t<string>Buzz uses Bluetooth.</string>\n")
+        self.assert_refused(self.apply(), PLIST)
+
+    def test_missing_picture_is_refused(self):
+        (self.tree / "assets/images/welcome-bee.svg").unlink()
+        self.assert_refused(self.apply(), "assets/images/welcome-bee.svg")
+
+    def test_upstream_file_where_ours_is_new_is_refused(self):
+        write(self.tree / "ios/Flutter/AppOverrides.xcconfig", "theirs\n")
+        self.assert_refused(self.apply(), "ios/Flutter/AppOverrides.xcconfig")
+
+    def test_link_leaving_the_tree_is_refused(self):
+        outside = self.tmp / "outside.png"
+        outside.write_text("keep")
+        target = self.tree / "assets/images/buzz-icon.png"
+        target.unlink()
+        target.symlink_to(outside)
+        self.assert_refused(self.apply(), "assets/images/buzz-icon.png")
+        self.assertEqual(outside.read_text(), "keep")
+
+    def test_extra_file_in_the_layer_is_refused(self):
+        for extra in ("files/ios/Runner/Extra.swift", "notes.txt"):
+            layer = self.tmp / "layer"
+            shutil.rmtree(layer, ignore_errors=True)
+            shutil.copytree(LAYER, layer)
+            write(layer / extra, "x")
+            before = snapshot(self.tree)
+            self.assert_refused(self.apply(layer), Path(extra).name)
+            self.assertEqual(snapshot(self.tree), before)
+
+    def test_listed_file_absent_from_the_layer_is_refused(self):
+        layer = self.tmp / "layer"
+        shutil.copytree(LAYER, layer)
+        (layer / "files/assets/images/buzz-wordmark.png").unlink()
+        self.assert_refused(self.apply(layer), "buzz-wordmark.png")
+
+    @unittest.skipUnless(os.environ.get("UPSTREAM_DIR"), "UPSTREAM_DIR is not set")
+    def test_pinned_source(self):
+        source = Path(os.environ["UPSTREAM_DIR"])
+        spec = layer_list()
+        names = [*spec["expect"], *spec["words"], *spec["pictures"], spec["product"]["named_in"]]
+        copy = self.tmp / "sparse"
+        for name in names:
+            (copy / name).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(source / name, copy / name)
+        for folder in spec["folders"]:
+            shutil.copytree(source / folder, copy / folder)
+        first = run("apply", copy)
+        self.assertEqual(first.returncode, 0, first.stderr)
+        for name in spec["words"]:
+            with (copy / name).open("rb") as handle:
+                plistlib.load(handle)
+        applied = snapshot(copy)
+        self.assert_refused(run("apply", copy), PLIST)
+        self.assertEqual(snapshot(copy), applied)
+
+
+class Pin(Temp):
+    def setUp(self):
+        super().setUp()
+        self.origin = self.tmp / "origin"
+        self.origin.mkdir()
+        git(self.origin, "init", "-q")
+        write(self.origin / "a", "one")
+        git(self.origin, "add", "a")
+        git(self.origin, "commit", "-qm", "one")
+        git(self.origin, "tag", "-a", "mobile-v1.2.3-rc.1", "-m", "tag")
+        self.commit = git(self.origin, "rev-parse", "HEAD")
+        self.pin = self.tmp / "upstream.json"
+        self.save(self.commit)
+
+    def save(self, commit, tag="mobile-v1.2.3-rc.1"):
+        self.pin.write_text(
+            json.dumps({"repository": str(self.origin), "tag": tag, "commit": commit})
+        )
+
+    def fetch(self):
+        return run("fetch", self.tmp / "out", "--pin", self.pin)
+
+    def test_annotated_tag_at_the_pinned_commit(self):
+        result = self.fetch()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(git(self.tmp / "out", "rev-parse", "HEAD"), self.commit)
+
+    def test_moved_tag_is_refused(self):
+        write(self.origin / "a", "two")
+        git(self.origin, "commit", "-qam", "two")
+        git(self.origin, "tag", "-f", "-a", "mobile-v1.2.3-rc.1", "-m", "moved")
+        result = self.fetch()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("upstream.json", result.stderr)
+        self.assertFalse((self.tmp / "out" / "a").exists())
+
+    def test_missing_tag_is_refused(self):
+        self.save(self.commit, "mobile-v9.9.9-rc.1")
+        self.assertNotEqual(self.fetch().returncode, 0)
+
+    def test_short_commit_is_refused(self):
+        self.save(self.commit[:12])
+        self.assertNotEqual(self.fetch().returncode, 0)
+
+    def test_version_comes_from_the_tag(self):
+        result = run("version", "--pin", self.pin)
+        self.assertEqual(result.stdout.strip(), "1.2.3", result.stderr)
+
+    def test_our_pin(self):
+        pin = json.loads((ROOT / "upstream.json").read_text())
+        self.assertEqual(pin["repository"], "https://github.com/block/buzz-mobile")
+        self.assertRegex(pin["commit"], r"\A[0-9a-f]{40}\Z")
+        self.assertRegex(run("version").stdout, r"\A\d+\.\d+\.\d+\n\Z")
+
+
+class Locks(Temp):
+    def setUp(self):
+        super().setUp()
+        self.tree = self.tmp / "tree"
+        self.pins = [{"identity": "a", "location": "https://x/a", "state": {"revision": "1"}}]
+        write(self.tree / "pubspec.lock", "packages: {}\n")
+        self.resolve(self.pins)
+        git(self.tree, "init", "-q")
+        git(self.tree, "add", "-A")
+        git(self.tree, "commit", "-qm", "one")
+
+    def resolve(self, pins, name=RESOLVED, **more):
+        write(self.tree / name, json.dumps({"pins": pins, "version": 2, **more}))
+
+    def check(self):
+        return run("check-locks", self.tree)
+
+    def test_untouched(self):
+        self.assertEqual(self.check().returncode, 0, self.check().stderr)
+
+    def test_rewritten_with_the_same_pins(self):
+        self.resolve(self.pins, originHash="abc", version=3)
+        self.assertEqual(self.check().returncode, 0, self.check().stderr)
+
+    def test_changed_dart_lock(self):
+        write(self.tree / "pubspec.lock", "packages: {new: {}}\n")
+        self.assertIn("pubspec.lock", self.check().stderr)
+        self.assertNotEqual(self.check().returncode, 0)
+
+    def test_new_swift_dependency(self):
+        self.resolve(self.pins + [{"identity": "b", "location": "https://x/b", "state": {"revision": "2"}}])
+        self.assertIn("Package.resolved", self.check().stderr)
+
+    def test_moved_swift_revision(self):
+        self.resolve([dict(self.pins[0], state={"revision": "9"})])
+        self.assertNotEqual(self.check().returncode, 0)
+
+    def test_new_swift_lock(self):
+        self.resolve(self.pins, name="other/Package.resolved")
+        self.assertIn("other/Package.resolved", self.check().stderr)
+
+
+class App(Temp):
+    def bundle(self, path, identifier, **more):
+        path.mkdir(parents=True, exist_ok=True)
+        with (path / "Info.plist").open("wb") as handle:
+            plistlib.dump({"CFBundleIdentifier": identifier, **more}, handle, fmt=plistlib.FMT_BINARY)
+
+    def make(self, identifier="ai.nomadhouse.team", name="NomadHub", extra=None):
+        app = self.tmp / "NomadHub.app"
+        version = run("version").stdout.strip()
+        self.bundle(
+            app, identifier, CFBundleName=name, CFBundleDisplayName=name,
+            CFBundleShortVersionString=version, CFBundleVersion="7",
+        )
+        for suffix in ["NotificationService", "ShareExtension", "Widgets"] + ([extra] if extra else []):
+            self.bundle(app / "PlugIns" / f"{suffix}.appex", f"ai.nomadhouse.team.{suffix}")
+        return app
+
+    def test_expected_app(self):
+        result = run("check-app", self.make(), "7")
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_refusals(self):
+        for change in ({"identifier": "xyz.block.buzz.mobile"}, {"name": "Buzz"}, {"extra": "Other"}):
+            shutil.rmtree(self.tmp / "NomadHub.app", ignore_errors=True)
+            self.assertNotEqual(run("check-app", self.make(**change), "7").returncode, 0, change)
+        shutil.rmtree(self.tmp / "NomadHub.app")
+        self.assertNotEqual(run("check-app", self.make(), "8").returncode, 0)
+
+    def test_missing_app_is_one_line(self):
+        result = run("check-app", self.tmp / "Buzz.app", "7")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(len(result.stderr.strip().splitlines()), 1, result.stderr)
+        self.assertIn("Buzz.app", result.stderr)
+
+    def test_product_name_is_listed_once(self):
+        self.assertEqual(run("product").stdout, layer_list()["product"]["name"] + "\n")
+
+
+class Pictures(unittest.TestCase):
+    def test_every_appearance_of_the_icon_is_1024_without_alpha(self):
+        for folder, names in layer_list()["folders"].items():
+            contents = json.loads((LAYER / "files" / folder / "Contents.json").read_text())
+            images = [image["filename"] for image in contents["images"]]
+            looks = [[a["value"] for a in i.get("appearances", [])] for i in contents["images"]]
+            self.assertEqual(looks, [[], ["dark"], ["tinted"]])
+            self.assertEqual(sorted(images + ["Contents.json"]), sorted(names))
+            for image in images:
+                head = (LAYER / "files" / folder / image).read_bytes()[:26]
+                self.assertEqual(head[:8], b"\x89PNG\r\n\x1a\n")
+                self.assertEqual(int.from_bytes(head[16:20], "big"), 1024)
+                self.assertEqual(int.from_bytes(head[20:24], "big"), 1024)
+                self.assertEqual(head[25], 2, "colour type must be RGB")
+
+
+class Public(Temp):
+    def scan(self, where):
+        return run(where, script=CHECK_PUBLIC)
+
+    def test_this_repository(self):
+        result = self.scan(ROOT)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_planted_leaks_are_refused(self):
+        leaks = {
+            "key": "-----BEGIN " + "PRIVATE KEY-----",
+            "token": "ghp_" + "a" * 36,
+            "machine": "ssh build-box" + ".local",
+            "tailnet": "box.tail0000." + "ts.net",
+            "address": "10." + "0.0.12",
+            "home": "/Users/" + "someone/work",
+            "mail": "someone" + "@example.com",
+        }
+        for name, text in leaks.items():
+            where = self.tmp / name
+            write(where / "note.txt", text + "\n")
+            result = self.scan(where)
+            self.assertNotEqual(result.returncode, 0, name)
+            self.assertIn("note.txt", result.stderr)
+
+
+class Workflow(unittest.TestCase):
+    def setUp(self):
+        self.text = WORKFLOW.read_text()
+        head, _, body = self.text.partition("\njobs:\n")
+        self.head = head
+        parts = re.split(r"^  ([a-z-]+):\n", body, flags=re.M)
+        self.jobs = dict(zip(parts[1::2], parts[2::2]))
+
+    def permissions(self, job):
+        block = re.search(r"^    permissions:\n((?:      .*\n)+)", self.jobs[job], re.M)
+        return sorted(line.strip() for line in block.group(1).splitlines())
+
+    def test_rights(self):
+        self.assertIn("\npermissions: {}\n", self.head)
+        self.assertEqual(sorted(self.jobs), ["attest", "build", "layer"])
+        self.assertEqual(self.permissions("layer"), ["contents: read"])
+        self.assertEqual(self.permissions("build"), ["contents: read"])
+        self.assertEqual(self.permissions("attest"), ["attestations: write", "id-token: write"])
+
+    def test_nothing_forbidden(self):
+        for word in ("secrets.", "self-hosted", "pull_request_target", "actions/cache", "BUZZ_", "write-all"):
+            self.assertNotIn(word, self.text)
+
+    def test_attesting_job_has_no_upstream_code(self):
+        job = self.jobs["attest"]
+        for word in ("actions/checkout", "upstream", "flutter", "layer.py"):
+            self.assertNotIn(word, job)
+        self.assertIn("github.ref == 'refs/heads/main'", job)
+        self.assertIn("github.event_name != 'pull_request'", job)
+
+    def test_actions_are_pinned(self):
+        uses = re.findall(r"uses: (.*)", self.text)
+        self.assertTrue(uses)
+        for value in uses:
+            self.assertRegex(value, r"^actions/[a-z-]+@[0-9a-f]{40} # v\d+\.\d+\.\d+$")
+
+
+if __name__ == "__main__":
+    unittest.main()

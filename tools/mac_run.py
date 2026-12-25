@@ -34,6 +34,7 @@ BLOCK_KEYS = ["xyz.block.buzz.desktop.identity", "dev.local.buzz.foundation.iden
 BLOCK_STORE = "dev.local.buzz.foundation.identity"
 BLOCK_TEAM = "EYF346PHUG"
 REFUSED = "NomadHub does not let other programs act as you"
+UNKNOWN = "This Buzz credential was revoked"
 HOSTS = ["team.nomadhouse.ai", "updates.nomadhouse.ai"]
 NEVER = ("builderlab", "push.buzz.xyz", "sentry")
 CHARSET = "qpzry9x8gf2tvdw0s3jn54khce6mua7l"
@@ -303,9 +304,10 @@ class Run:
         if not self.wait(60, advert.is_file):
             raise Failed("the app did not advertise its local service")
         url = json.loads(advert.read_text())["url"]
-        for label, method, params, token in (
-            ("pair", "pair", ["t525", "wss://team.nomadhouse.ai"], None),
-            ("an earlier grant", "get_public_key", [], secrets.token_hex(32)),
+        for label, method, params, token, expected in (
+            ("pair", "pair", ["t525", "wss://team.nomadhouse.ai"], None, ("denied", REFUSED)),
+            # A real earlier approval is refused in the unit tests; here only a token it never saw.
+            ("a token it does not know", "get_public_key", [], secrets.token_hex(32), ("revoked", UNKNOWN)),
         ):
             headers = {"Buzz-Credential-Provider": "1", "Content-Type": "application/json"}
             if token:
@@ -316,9 +318,9 @@ class Run:
                     answer = json.load(reply)
             except urllib.error.HTTPError as error:
                 answer = json.load(error)
-            if (answer.get("error"), answer.get("message")) != ("denied", REFUSED):
-                raise Failed(f"{label}: expected our refusal, got {answer}")
-            self.passed(f"refuses {label}", REFUSED)
+            if (answer.get("error"), answer.get("message")) != expected:
+                raise Failed(f"{label}: expected {expected}, got {answer}")
+            self.passed(f"refuses {label}", expected[1])
         started = time.monotonic()
         tool = self.app / "Contents/Resources/bin/buzz"
         result = sh(tool, "--relay", "wss://team.nomadhouse.ai", "auth", "desktop", "pair", check=False, timeout=60)

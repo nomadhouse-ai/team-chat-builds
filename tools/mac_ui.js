@@ -41,6 +41,8 @@ function describe(element) {
 }
 
 const labelled = (element, label) => ["name", "title", "description"].some((p) => read(element, p) === label);
+// A choice's accessible name can be its title followed by its explanation.
+const begins = (element, label) => ["name", "title", "description"].some((p) => read(element, p).startsWith(label));
 
 function click(element) {
   try {
@@ -80,9 +82,24 @@ function run(argv) {
   if (command === "tree") return JSON.stringify(elements(rest[0]).map(describe));
   if (command === "press") {
     // The last match: a dialog's button comes after the one that opened it.
-    const matches = elements(rest[0]).filter((e) => labelled(e, rest[1]) && read(e, "role") !== "AXStaticText");
+    const pressable = elements(rest[0]).filter((e) => read(e, "role") !== "AXStaticText");
+    let matches = pressable.filter((e) => labelled(e, rest[1]));
+    if (!matches.length) matches = pressable.filter((e) => begins(e, rest[1]));
     if (matches.length) click(matches[matches.length - 1]);
     return JSON.stringify({ found: matches.length });
+  }
+  if (command === "type") {
+    // Into the first text field, as a person types: a web page does not hear a value set from outside.
+    const field = elements(rest[0]).find((e) => read(e, "role") === "AXTextField");
+    if (!field) return JSON.stringify({ found: 0 });
+    const events = Application("System Events");
+    events.processes.byName(rest[0]).frontmost = true;
+    click(field);
+    delay(1);
+    events.keystroke(rest[1]);
+    delay(1);
+    events.keyCode(36);
+    return JSON.stringify({ found: 1 });
   }
   if (command === "menu") {
     const process = Application("System Events").processes.byName(rest[0]);

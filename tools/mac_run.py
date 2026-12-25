@@ -395,13 +395,40 @@ class Run:
 
     # The checks
 
-    def buzz_reads_its_own_record(self):
-        """The record we made stands for one Buzz made only if Buzz is not asked about it."""
-        self.add_block_key()
+    def press(self, label, steps):
+        """Drive stock Buzz by its own buttons; the step it stopped at, or None."""
+        for number, (needed, *command) in enumerate(steps, 1):
+            done = self.ui(*command)
+            self.until(4, lambda: False, label)
+            self.shot(f"{label}-{number}")
+            if needed and not (done and done["found"]):
+                tree = self.ui("tree", "Buzz")
+                (self.out / f"{label}-tree.json").write_text(json.dumps(tree, ensure_ascii=False, indent=1))
+                # A typed step carries the throwaway key; name the step, not what it typed.
+                return f"{number} ({command[0]} {command[2] if command[0] != 'type' else 'the key'})"
+        return None
+
+    def buzz_saves_the_key_itself(self):
+        """The record a colleague's Mac has: made by stock Buzz, with Block's own access list."""
         self.start(self.stock, "buzz-before")
-        asked = self.until(45, lambda: False, "buzz-before")
-        self.stop()
-        self.passed("Buzz beside it", f"started with its record; macOS asked {len(asked)} times")
+        self.until(30, lambda: False, "buzz-import")
+        stopped = self.press("buzz-import", [
+            (True, "press", "Buzz", "I’ve used Buzz before"),
+            (False, "press", "Buzz", "Use my private key"),
+            (True, "type", "Buzz", self.key),
+        ])
+        if stopped is None:
+            self.until(60, lambda: self.has(BLOCK_KEYS[0]), "buzz-import")
+        made = self.has(BLOCK_KEYS[0])
+        self.quit()
+        if made:
+            self.passed("Buzz's own record", "stock Buzz imported the key and saved it itself")
+            return
+        self.person.append(
+            f"Importing the key into the old Buzz could not be driven (stopped at step {stopped or 'after the key'}); "
+            "its record was made by a command with the same access list. A person checks the first start on a real record."
+        )
+        self.add_block_key()
 
     def first_start_copies_the_key(self):
         started = int(time.time())
@@ -421,6 +448,8 @@ class Run:
             self.start(self.app, "first-start-allowed")
             if not self.wait(90, lambda: self.has(OUR_KEY)):
                 raise Failed("Block's key was not copied to ours even when the app was allowed to read it")
+        if not asked:
+            raise Failed("macOS asked nothing at the first start: only a replaced record opens silently")
         self.passed("key copied", f"{BLOCK_KEYS[0]} -> {OUR_KEY}; macOS asked {len(asked)} times")
         for host in HOSTS:
             self.until(90, lambda: self.seen(443, host, started), "first-start")
@@ -442,24 +471,14 @@ class Run:
         self.passed(name, "no question, our key is there, the app goes to the server")
 
     def press_sign_out(self):
-        """Sign out in stock Buzz by its own buttons; the step it stopped at, or None."""
-        steps = [
+        return self.press("sign-out", [
             (True, "menu", "Buzz", "Buzz", "Settings…"),
             (False, "press", "Buzz", "Identity"),
             (True, "press", "Buzz", "Remove from device"),
             (False, "press", "Buzz", "Reveal private key"),
             (True, "press", "Buzz", "I have my key"),
             (True, "press", "Buzz", "Remove from device"),
-        ]
-        for number, (needed, *command) in enumerate(steps, 1):
-            done = self.ui(*command)
-            self.until(4, lambda: False, "sign-out")
-            self.shot(f"sign-out-{number}")
-            if needed and not (done and done["found"]):
-                tree = self.ui("tree", "Buzz")
-                (self.out / "sign-out-tree.json").write_text(json.dumps(tree, ensure_ascii=False, indent=1))
-                return f"{number} ({command[-1]})"
-        return None
+        ])
 
     def sign_out_in_buzz(self):
         seen = self.data_file(f".{OUR_STORE}.sign-outs-seen")
@@ -562,8 +581,12 @@ class Run:
         self.passed("control", f"stock Buzz 1.0.22 ran the outside plugin after {took:.0f} s")
         self.plugin(OURS, 19443)
         self.start(self.app, "ours-with-plugin")
-        ran = self.wait(max(60, int(took * 3)), lambda: self.seen(19443))
+        # This start copies from a record anyone may read, which is what a replaced record looks like.
+        asked = self.until(max(60, int(took * 3)), lambda: self.seen(19443), "replaced-record")
+        ran = self.seen(19443)
         self.stop()
+        if not asked and self.has(OUR_KEY):
+            self.passed("replaced record", "a record any program may read is copied with no question: stop on silence")
         if ran:
             raise Failed("an outside plugin ran in NomadHub")
         if not self.has(OUR_KEY):
@@ -620,7 +643,7 @@ class Run:
             raise Failed("the list of windows is empty, so no question of macOS would be seen")
         self.start_watching()
         try:
-            self.buzz_reads_its_own_record()
+            self.buzz_saves_the_key_itself()
             time.sleep(30)
             sh("sudo", "dscacheutil", "-flushcache")
             start = len(self.dns_log.read_text(errors="replace"))

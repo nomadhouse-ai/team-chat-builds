@@ -468,6 +468,21 @@ class Running(Temp):
         )
         self.assertNotEqual(self.run_tool.nsec(), self.run_tool.nsec())
 
+    def test_only_our_developer_id_passes_for_the_release(self):
+        requirement = self.run_tool.REQUIREMENT
+        for part in ('identifier "ai.nomadhouse.team.mac"', "certificate leaf[subject.OU] = CB78CQ925X",
+                     "1.2.840.113635.100.6.1.13", "anchor apple generic"):
+            self.assertIn(part, requirement)
+
+    def test_takes_the_build_or_the_release_not_both(self):
+        common = ["--stock", "s", "--buzzodz", "b", "--out", str(self.tmp / "out")]
+        for ours in ([], ["--app", "a", "--dmg", "d"]):
+            result = subprocess.run(
+                [sys.executable, str(ROOT / "tools/mac_run.py"), "run", *ours, *common],
+                capture_output=True, text=True,
+            )
+            self.assertEqual(result.returncode, 2, ours)
+
     def test_reads_the_host_a_connection_asks_for(self):
         incoming, outgoing = ssl.MemoryBIO(), ssl.MemoryBIO()
         client = ssl.create_default_context().wrap_bio(incoming, outgoing, server_hostname="updates.example.org")
@@ -547,6 +562,32 @@ class Workflow(unittest.TestCase):
         self.assertEqual(len(skipped), 15)
         self.assertIn("Resume waits for the restarted request, then drains restored rows one turn at a time", skipped)
         self.assertLess(job.index("-t 'nomadhub:'"), job.index("mac.py apply "))
+
+
+class Trial(unittest.TestCase):
+    """The hand-started run of the signed release: its log is public."""
+
+    def setUp(self):
+        self.text = (ROOT / ".github/workflows/trial-mac.yml").read_text()
+
+    def test_started_by_hand_only_and_holds_nothing(self):
+        head = self.text.partition("\njobs:\n")[0]
+        self.assertEqual(re.findall(r"^on:\n  (\w+):", head, re.M), ["workflow_dispatch"])
+        for word in ("pull_request", "push:", "secrets.", "self-hosted", "actions/cache", "github.token"):
+            self.assertNotIn(word, self.text)
+        self.assertIn("\npermissions: {}\n", head)
+        self.assertEqual(re.findall(r"^      (\w+): (read|write)$", self.text, re.M), [("contents", "read")])
+        for value in re.findall(r"uses: (.*)", self.text):
+            self.assertRegex(value, r"^actions/[a-z-]+@[0-9a-f]{40} # v\d+\.\d+\.\d+$")
+
+    def test_the_address_never_reaches_the_log(self):
+        # An input in an expression or in "env:" would be printed before it could be masked.
+        self.assertNotIn("inputs.dmg_url }}", self.text)
+        self.assertNotIn("github.event.inputs", self.text)
+        lines = [line.strip() for line in self.text.splitlines()]
+        read = lines.index('url=$(jq -r .inputs.dmg_url "$GITHUB_EVENT_PATH")')
+        self.assertEqual(lines[read + 1], 'echo "::add-mask::$url"')
+        self.assertIn('shasum -a 256 -c -', self.text)
 
 
 if __name__ == "__main__":

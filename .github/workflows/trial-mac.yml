@@ -1,0 +1,65 @@
+name: trial-mac
+
+# The signed release beside stock Buzz on a throwaway machine (T519), before anyone's own Mac.
+# Started by hand with the address and SHA-256 of the disk image. It holds no secret and no token.
+on:
+  workflow_dispatch:
+    inputs:
+      dmg_url:
+        description: Address of the signed disk image, https
+        required: true
+        type: string
+      dmg_sha256:
+        description: Its SHA-256
+        required: true
+        type: string
+
+permissions: {}
+
+jobs:
+  mac-trial:
+    runs-on: macos-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - name: Get the signed disk image
+        run: |
+          # The log of a public repository is public. The address is read from the event file, not put
+          # in "env:" where the log would print it, and masked before anything can repeat it.
+          url=$(jq -r .inputs.dmg_url "$GITHUB_EVENT_PATH")
+          echo "::add-mask::$url"
+          sha256=$(jq -r .inputs.dmg_sha256 "$GITHUB_EVENT_PATH")
+          [[ "$url" == https://* && "$sha256" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::need an https address and a SHA-256"; exit 1; }
+          curl -fsSL --proto =https --proto-redir =https --retry 3 -o "$RUNNER_TEMP/signed.dmg" "$url" 2>/dev/null \
+            || { echo "::error::could not download the disk image"; exit 1; }
+          echo "$sha256  $RUNNER_TEMP/signed.dmg" | shasum -a 256 -c -
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Fetch the pinned source and Block's own release, to stand beside ours
+        run: |
+          python3 tools/mac.py fetch "$RUNNER_TEMP/upstream"
+          echo "$RUNNER_TEMP/upstream/bin" >> "$GITHUB_PATH"
+          read -r url sha256 < <(python3 -c 'import json; s = json.load(open("mac/upstream.json"))["stock"]; print(s["url"], s["sha256"])')
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/stock.dmg" "$url"
+          echo "$sha256  $RUNNER_TEMP/stock.dmg" | shasum -a 256 -c -
+          hdiutil attach "$RUNNER_TEMP/stock.dmg" -readonly -nobrowse -mountpoint "$RUNNER_TEMP/volume"
+          ditto "$RUNNER_TEMP/volume/Buzz.app" "$RUNNER_TEMP/stock/Buzz.app"
+          hdiutil detach "$RUNNER_TEMP/volume"
+      - name: Build upstream's plugin tool, unpatched, to write a plugin as an agent would
+        working-directory: ${{ runner.temp }}/upstream
+        run: cargo build --locked -p buzzodz-plugins --bin buzzodz
+      - name: Run the signed app
+        run: >-
+          python3 tools/mac_run.py run --dmg "$RUNNER_TEMP/signed.dmg" --stock "$RUNNER_TEMP/stock/Buzz.app"
+          --buzzodz "$RUNNER_TEMP/upstream/target/debug/buzzodz" --out "$RUNNER_TEMP/run"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: nomadhub-mac-trial
+          path: |
+            ${{ runner.temp }}/run/*.json
+            ${{ runner.temp }}/run/*.log
+            ${{ runner.temp }}/run/*.txt
+            ${{ runner.temp }}/run/*.png

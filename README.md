@@ -85,3 +85,19 @@ steps a person still has to do.
 A pull request that touches only the phone's files leaves the Mac jobs' heavy steps out, and the other way
 round; the checks still report green (`tools/affected.py`). Shared and new files build both. A push to `main`
 always builds both, because signing takes the archive of the last green run there.
+
+## Watching upstream
+
+`watch` runs hourly on Linux and runs no upstream code (`tools/watch.py`):
+
+- Mac: a new stable tag `vX.Y.Z` whose release has the disk image. Phone: a new App Store version, taken at
+  the last `rc` of it made before it came out.
+- For each it opens a pull request labelled `upstream` with the pin moved, a report a script counted
+  (`tools/risk.py`: keys, sign-in, updates, rights, dependencies, build scripts, `relayed-from`, new outside
+  addresses, our patched and listed files), the code difference as a run artifact, and starts both builds.
+- A red run is the alarm: a source did not answer, a pinned tag moved, a security advisory appeared, or a
+  pull request could not be opened. Silence from GitHub or the App Store is never read as "nothing new".
+- It never merges and cannot sign. To leave a version or an advisory out, add a line with the reason to
+  `skip.txt`.
+
+Opening the pull request needs the repository setting "Allow GitHub Actions to create and approve pull requests".

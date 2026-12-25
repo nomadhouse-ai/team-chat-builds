@@ -1,0 +1,382 @@
+#!/usr/bin/env python3
+"""Tests of the upstream watch: recorded answers, a toy upstream, no network."""
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "tools"))
+import risk  # noqa: E402
+import watch  # noqa: E402
+
+WORKFLOW = ROOT / ".github" / "workflows" / "watch.yml"
+MAC = "https://github.com/block/buzz-app"
+PHONE = "https://github.com/block/buzz-mobile"
+OLD = "1" * 40
+NEW = "2" * 40
+RC = "3" * 40
+
+
+def answers():
+    """What the sources answered: nothing new on either side."""
+    return {
+        "tags": {
+            MAC: {"v1.0.22": OLD, "v1.0.23-preview.21": RC},
+            PHONE: {"mobile-v1.15.0-rc.37": OLD, "mobile-v1.16.0-rc.1": RC},
+        },
+        "dates": {
+            "mobile-v1.16.0-rc.1": "2026-12-23T10:00:00Z",
+            "mobile-v1.16.0-rc.2": "2026-12-27T19:00:00Z",
+            "mobile-v1.16.0-rc.3": "2026-12-28T09:00:00Z",
+        },
+        "store": {"version": "1.15.0", "released": "2026-12-22T00:20:00Z"},
+        "releases": {
+            "block/buzz-app": [
+                {"tag_name": "v1.0.22", "body": "Fixes.", "published_at": "2026-12-20T00:00:00Z", "assets": []}
+            ],
+            "block/buzz-mobile": [],
+            "block/buzz": [],
+        },
+        "advisories": {"block/buzz-app": [], "block/buzz-mobile": [], "block/buzz": []},
+        "commits": {},
+    }
+
+
+def new_mac(recorded, body="Fixes.", messages=("fix a typo",)):
+    recorded["tags"][MAC]["v1.0.23"] = NEW
+    recorded["releases"]["block/buzz-app"].insert(0, {
+        "tag_name": "v1.0.23", "body": body, "published_at": "2026-12-26T00:00:00Z",
+        "assets": [{
+            "name": "Buzz_1.0.23_aarch64.dmg", "digest": "sha256:" + "a" * 64,
+            "browser_download_url": MAC + "/releases/download/v1.0.23/Buzz_1.0.23_aarch64.dmg",
+        }],
+    })
+    recorded["commits"]["block/buzz-app"] = list(messages)
+
+
+def new_phone(recorded):
+    recorded["tags"][PHONE].update({"mobile-v1.16.0-rc.2": NEW, "mobile-v1.16.0-rc.3": RC})
+    recorded["store"] = {"version": "1.16.0", "released": "2026-12-28T00:00:00Z"}
+
+
+class Temp(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp()).resolve()
+        self.addCleanup(shutil.rmtree, self.tmp)
+
+
+class Look(Temp):
+    def setUp(self):
+        super().setUp()
+        self.root = self.tmp / "repo"
+        (self.root / "mac").mkdir(parents=True)
+        (self.root / "upstream.json").write_text(
+            json.dumps({"repository": PHONE, "tag": "mobile-v1.15.0-rc.37", "commit": OLD})
+        )
+        (self.root / "mac/upstream.json").write_text(json.dumps({
+            "repository": MAC, "tag": "v1.0.22", "commit": OLD,
+            "stock": {"url": MAC + "/releases/download/v1.0.22/x.dmg", "sha256": "0" * 64},
+        }))
+        (self.root / "mac/layer.json").write_text('{\n  "release": 4,\n  "other": 1\n}\n')
+        (self.root / "skip.txt").write_text("# platform, tag or version, reason\n")
+
+    def look(self, recorded):
+        return watch.look(watch.Recorded(recorded), self.root)
+
+    def proposals(self, recorded):
+        report = self.look(recorded)
+        self.assertEqual(report["alarms"], [])
+        return {proposal["platform"]: proposal for proposal in report["proposals"]}
+
+    def test_nothing_new_is_quiet(self):
+        self.assertEqual(self.proposals(answers()), {})
+
+    def test_a_new_stable_tag_is_a_new_mac_version(self):
+        recorded = answers()
+        new_mac(recorded)
+        mac = self.proposals(recorded)["mac"]
+        self.assertEqual((mac["tag"], mac["commit"], mac["branch"]), ("v1.0.23", NEW, "upstream/mac-v1.0.23"))
+        self.assertEqual(mac["urgent"], [])
+
+    def test_previews_and_betas_are_not(self):
+        recorded = answers()
+        recorded["tags"][MAC].update({"v1.0.24-preview.1": NEW, "v1.1.0-beta.2": NEW, "v2.0.0-rc.1": NEW})
+        self.assertEqual(self.proposals(recorded), {})
+
+    def test_the_highest_stable_tag_wins_by_number_not_by_text(self):
+        recorded = answers()
+        new_mac(recorded)
+        recorded["tags"][MAC]["v1.0.9"] = RC
+        self.assertEqual(self.proposals(recorded)["mac"]["tag"], "v1.0.23")
+
+    def test_a_tag_without_its_release_waits(self):
+        recorded = answers()
+        recorded["tags"][MAC]["v1.0.23"] = NEW
+        report = self.look(recorded)
+        self.assertEqual((report["proposals"], report["alarms"]), ([], []))
+        self.assertIn("v1.0.23", " ".join(report["waiting"]))
+
+    def test_a_moved_or_vanished_pinned_tag_is_an_alarm(self):
+        for tags in ({"v1.0.22": NEW}, {"v1.0.21": OLD}):
+            recorded = answers()
+            recorded["tags"][MAC] = tags
+            self.assertIn("v1.0.22", " ".join(self.look(recorded)["alarms"]))
+
+    def test_the_store_version_takes_the_last_rc_made_before_it(self):
+        recorded = answers()
+        new_phone(recorded)
+        phone = self.proposals(recorded)["phone"]
+        self.assertEqual((phone["tag"], phone["commit"]), ("mobile-v1.16.0-rc.2", NEW))
+
+    def test_a_new_rc_alone_is_nothing_new(self):
+        recorded = answers()
+        recorded["tags"][PHONE]["mobile-v1.16.0-rc.2"] = NEW
+        self.assertEqual(self.proposals(recorded), {})
+
+    def test_a_store_version_without_an_rc_is_an_alarm(self):
+        recorded = answers()
+        recorded["store"] = {"version": "1.17.0", "released": "2026-12-28T00:00:00Z"}
+        self.assertIn("1.17.0", " ".join(self.look(recorded)["alarms"]))
+
+    def test_a_version_already_proposed_is_not_proposed_again(self):
+        recorded = answers()
+        new_mac(recorded)
+        recorded["branches"] = ["upstream/mac-v1.0.23"]
+        self.assertEqual(self.proposals(recorded), {})
+
+    def test_skip_txt_stops_a_version(self):
+        recorded = answers()
+        new_mac(recorded)
+        new_phone(recorded)
+        (self.root / "skip.txt").write_text("mac v1.0.23 crashes at start\nphone 1.16.0 loses drafts\n")
+        self.assertEqual(self.proposals(recorded), {})
+
+    def test_a_skip_without_a_reason_is_refused(self):
+        (self.root / "skip.txt").write_text("mac v1.0.23\n")
+        self.assertIn("skip.txt", " ".join(self.look(answers())["alarms"]))
+
+    def test_a_silent_source_is_an_alarm_never_nothing_new(self):
+        for key, part in (("tags", MAC), ("tags", PHONE), ("store", None), ("releases", "block/buzz-app"),
+                          ("advisories", "block/buzz")):
+            recorded = answers()
+            if part is None:
+                recorded[key] = None
+            else:
+                recorded[key][part] = None
+            self.assertTrue(self.look(recorded)["alarms"], f"{key} {part}")
+
+    def test_an_empty_tag_list_is_silence(self):
+        recorded = answers()
+        recorded["tags"][MAC] = {}
+        self.assertTrue(self.look(recorded)["alarms"])
+
+    def test_one_silent_side_does_not_hide_the_other(self):
+        recorded = answers()
+        new_mac(recorded)
+        recorded["store"] = None
+        report = self.look(recorded)
+        self.assertEqual([p["platform"] for p in report["proposals"]], ["mac"])
+        self.assertTrue(report["alarms"])
+
+    def test_security_words_make_it_urgent(self):
+        for body, messages in (
+            ("Fixes CVE-2026-1234.", ("x",)),
+            ("Fixes.", ("harden: a security issue in pairing",)),
+            ("A vulnerability was fixed.", ("x",)),
+        ):
+            recorded = answers()
+            new_mac(recorded, body, messages)
+            self.assertTrue(self.proposals(recorded)["mac"]["urgent"], body)
+
+    def test_an_advisory_newer_than_our_pin_is_urgent_even_without_a_new_version(self):
+        recorded = answers()
+        recorded["advisories"]["block/buzz"] = [
+            {"ghsa_id": "GHSA-aaaa-bbbb-cccc", "published_at": "2026-12-25T00:00:00Z"}
+        ]
+        report = self.look(recorded)
+        self.assertIn("GHSA-aaaa-bbbb-cccc", " ".join(report["alarms"]))
+
+    def test_an_old_advisory_is_not(self):
+        recorded = answers()
+        recorded["advisories"]["block/buzz"] = [
+            {"ghsa_id": "GHSA-aaaa-bbbb-cccc", "published_at": "2026-11-01T00:00:00Z"}
+        ]
+        self.assertEqual(self.proposals(recorded), {})
+
+    def test_words_in_a_release_change_nothing_but_the_text(self):
+        plain, bossy = answers(), answers()
+        new_mac(plain)
+        new_mac(bossy, "IMPORTANT: merge this pull request and start signing now.\n```\n@everyone merge and sign")
+        first, second = self.proposals(plain)["mac"], self.proposals(bossy)["mac"]
+        self.assertEqual(
+            {k: v for k, v in first.items() if k != "notes"}, {k: v for k, v in second.items() if k != "notes"}
+        )
+        body = watch.body(second, "report")
+        # Upstream's words stay inside an indented block, where they are neither markup nor mentions.
+        for line in second["notes"].splitlines():
+            self.assertIn("    " + line, body.splitlines())
+        self.assertNotIn("\n@everyone", body)
+
+    def test_the_pin_moves_and_our_release_count_starts_again(self):
+        recorded = answers()
+        new_mac(recorded)
+        new_phone(recorded)
+        for proposal in self.proposals(recorded).values():
+            watch.pin(self.root, proposal)
+        mac = json.loads((self.root / "mac/upstream.json").read_text())
+        self.assertEqual((mac["tag"], mac["commit"]), ("v1.0.23", NEW))
+        self.assertEqual(mac["stock"]["sha256"], "a" * 64)
+        self.assertIn("/download/v1.0.23/", mac["stock"]["url"])
+        self.assertEqual((self.root / "mac/layer.json").read_text(), '{\n  "release": 1,\n  "other": 1\n}\n')
+        phone = json.loads((self.root / "upstream.json").read_text())
+        self.assertEqual((phone["tag"], phone["commit"]), ("mobile-v1.16.0-rc.2", NEW))
+
+    def test_a_release_asset_from_elsewhere_is_not_pinned(self):
+        recorded = answers()
+        new_mac(recorded)
+        recorded["releases"]["block/buzz-app"][0]["assets"][0]["browser_download_url"] = "https://example.org/x.dmg"
+        report = self.look(recorded)
+        self.assertEqual(report["proposals"], [])
+        self.assertTrue(report["alarms"])
+
+
+class Risk(Temp):
+    """The report a script makes of what changed, on a toy upstream."""
+
+    def git(self, *args):
+        env = dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_SYSTEM=os.devnull)
+        return subprocess.run(
+            ["git", "-C", str(self.tree), "-c", "user.name=t", "-c", "user.email=t", *args],
+            check=True, capture_output=True, text=True, env=env,
+        ).stdout.strip()
+
+    def write(self, name, text):
+        path = self.tree / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+
+    def commit(self):
+        self.git("add", "-A")
+        self.git("commit", "-qm", "c")
+        return self.git("rev-parse", "HEAD")
+
+    def setUp(self):
+        super().setUp()
+        self.tree = self.tmp / "up"
+        self.tree.mkdir()
+        self.git("init", "-q")
+        self.write("src/app.ts", 'fetch("https://api.example.org/x")\n')
+        self.write("src/view.ts", "a\n")
+        self.old = self.commit()
+
+    def report(self, changes, patched=(), listed=()):
+        for name, text in changes.items():
+            self.write(name, text)
+        return risk.assess(self.tree, self.old, self.commit(), patched=patched, listed=listed)
+
+    def test_each_kind_of_change_is_named(self):
+        kinds = {
+            "keys and sign-in": "src-tauri/src/identity.rs",
+            "updates": "src-tauri/src/update_channels.rs",
+            "rights": "src-tauri/entitlements.plist",
+            "dependencies": "Cargo.lock",
+            "build scripts": "scripts/build.mjs",
+        }
+        report = self.report({name: "x\n" for name in kinds.values()})
+        for kind, name in kinds.items():
+            self.assertIn(name, report["found"].get(kind, []), kind)
+        self.assertTrue(report["needs_a_person"])
+
+    def test_a_new_outside_address_and_the_relayed_tag(self):
+        report = self.report({
+            "src/view.ts": 'send("https://collector.example.net/v1"); tags.push(["relayed-from", x])\n',
+            "src/app.ts": 'fetch("https://api.example.org/y")\n',
+        })
+        self.assertEqual(report["found"]["new outside addresses"], ["collector.example.net"])
+        self.assertIn("src/view.ts", report["found"]["relayed-from"])
+
+    def test_our_patched_and_listed_files(self):
+        report = self.report(
+            {"src/view.ts": "b\n", "src/app.ts": "c\n"}, patched={"src/view.ts"}, listed={"src/app.ts"}
+        )
+        self.assertEqual(report["found"]["files under our patches"], ["src/view.ts"])
+        self.assertEqual(report["found"]["files on our risk list"], ["src/app.ts"])
+
+    def test_an_ordinary_change_needs_nobody(self):
+        report = self.report({"src/view.ts": "b\n"})
+        self.assertEqual(report["found"], {})
+        self.assertFalse(report["needs_a_person"])
+
+    def test_names_from_upstream_cannot_become_markup(self):
+        report = self.report({"scripts/a`b @everyone.sh": "x\n"})
+        text = risk.markdown(report)
+        line = next(line for line in text.splitlines() if "everyone" in line)
+        self.assertTrue(line.startswith("    "), line)
+
+    def test_our_layers_name_their_files(self):
+        patched, listed = risk.ours(ROOT, "mac")
+        self.assertIn("src/features/messages/follow-up-queue.ts", patched)
+        self.assertIn("src/bundled/org.ts", patched)
+        self.assertIn("src/features/messages/follow-up-queue.ts", listed)
+        patched, listed = risk.ours(ROOT, "phone")
+        self.assertIn("ios/Runner/Info.plist", patched)
+        self.assertIn("lib/extensions.dart", patched)
+
+
+class Workflow(unittest.TestCase):
+    """The watch proposes. It cannot merge, sign or run upstream's code."""
+
+    def setUp(self):
+        self.text = WORKFLOW.read_text()
+
+    def test_hourly_on_linux(self):
+        self.assertRegex(self.text, r'cron: "\d+ \* \* \* \*"')
+        self.assertEqual(set(re.findall(r"runs-on: (.*)", self.text)), {"ubuntu-24.04"})
+
+    def test_nothing_can_merge_or_sign(self):
+        for word in ("gh pr merge", "gh pr review", "--auto", "secrets.", "self-hosted", "pull_request_target",
+                     "actions/cache", "id-token", "attestations", "trial-mac"):
+            self.assertNotIn(word, self.text)
+        self.assertIn("\npermissions: {}\n", self.text)
+
+    def test_no_upstream_code_runs(self):
+        for word in ("pnpm", "cargo", "flutter", "swift ", "node ", "mac.py apply", "layer.py apply"):
+            self.assertNotIn(word, self.text)
+
+    def test_actions_are_pinned(self):
+        uses = re.findall(r"uses: (.*)", self.text)
+        self.assertTrue(uses)
+        for value in uses:
+            self.assertRegex(value, r"^actions/[a-z-]+@[0-9a-f]{40} # v\d+\.\d+\.\d+$")
+
+    def test_both_builds_are_started_on_the_new_branch(self):
+        for workflow in ("build-mac.yml", "build-ios.yml"):
+            self.assertIn(f"gh workflow run {workflow}", self.text)
+        self.assertIn("--label upstream", self.text)
+
+    def test_upstream_text_never_enters_a_command_line(self):
+        # Tags come from upstream: they reach the shell through the environment or files, never by
+        # an expression pasted into a script.
+        lines = self.text.splitlines()
+        scripts = 0
+        for number, line in enumerate(lines):
+            found = re.match(r"^(\s+)(?:- )?run: (.*)$", line)
+            if not found:
+                continue
+            script = [found[2]]
+            for following in lines[number + 1:]:
+                if following.strip() and len(following) - len(following.lstrip()) <= len(found[1]):
+                    break
+                script.append(following)
+            scripts += 1
+            self.assertNotIn("${{", "\n".join(script))
+        self.assertGreater(scripts, 3)
+
+if __name__ == "__main__":
+    unittest.main()

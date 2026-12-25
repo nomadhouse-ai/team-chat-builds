@@ -271,6 +271,40 @@ class Affected(unittest.TestCase):
         )
         self.assertEqual(result.stdout, "true\n", result.stderr)
 
+    def test_a_branch_of_the_watch_compares_its_one_commit_with_main(self):
+        tree = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tree)
+        env = dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_SYSTEM=os.devnull)
+
+        def git(*args):
+            subprocess.run(["git", "-C", str(tree), "-c", "user.name=t", "-c", "user.email=t", *args],
+                           check=True, capture_output=True, env=env)
+
+        def commit(name):
+            (tree / name).parent.mkdir(exist_ok=True)
+            (tree / name).write_text(name)
+            git("add", "-A")
+            git("commit", "-qm", name)
+
+        def ask(platform, ref="refs/heads/upstream/mac-v9.9.9"):
+            result = subprocess.run(
+                [sys.executable, str(ROOT / "tools/affected.py"), platform], cwd=tree, capture_output=True,
+                text=True, env=dict(env, GITHUB_EVENT_NAME="workflow_dispatch", GITHUB_REF=ref),
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return result.stdout.strip()
+
+        git("init", "-q", "-b", "main")
+        commit("README.md")
+        git("remote", "add", "origin", str(tree))
+        git("switch", "-qc", "upstream/mac-v9.9.9")
+        commit("mac/upstream.json")
+        self.assertEqual((ask("mac"), ask("phone")), ("true", "false"))
+        self.assertEqual(ask("phone", "refs/heads/other"), "true")
+        commit("mac/layer.json")
+        # Two commits: the first one is not compared, so nothing is left out.
+        self.assertEqual(ask("phone"), "true")
+
     def test_every_heavy_step_waits_for_the_answer(self):
         for workflow, jobs in (("build-mac.yml", ["mac-tests", "mac-build", "mac-run"]), ("build-ios.yml", ["build"])):
             text = (ROOT / ".github/workflows" / workflow).read_text()

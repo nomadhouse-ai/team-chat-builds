@@ -1,0 +1,60 @@
+{
+  "release": 1,
+  "app": {
+    "name": "NomadHub",
+    "identifier": "ai.nomadhouse.team.mac",
+    "tools": [
+      "buzz",
+      "buzz-agent-command",
+      "goose-acp"
+    ]
+  },
+  "patches": [
+    "tests.patch",
+    "nomadhub.patch"
+  ],
+  "replace": {
+    "src/bundled/org.json": "37517e5f3dc66819f61f5a7bb8ace1921282415f10551d2defa5c3eb0985b570",
+    "src/bundled/org.ts": "02241c49926f342449806cf2eb97887cfa8899297d72e07435727a20c8715d79",
+    "src-tauri/entitlements.plist": "ce07c20346b8a433c649fb5c191cb9245ba7335ee5bbc0543198e580e97e1889",
+    "src-tauri/Info.plist": "651f0deab8a4815a3bdca6a047b709c1a89e2a24076440c6dbb9e9d91a87bbb7"
+  },
+  "pictures": [
+    "public/app-icon.png",
+    "public/apple-touch-icon.png",
+    "public/buzz-loading-mark.svg",
+    "public/buzz-mark.svg",
+    "public/buzz-wordmark.png",
+    "public/favicon.ico",
+    "public/favicon.png",
+    "public/welcome-bee.svg",
+    "src-tauri/icons/32x32.png",
+    "src-tauri/icons/128x128.png",
+    "src-tauri/icons/128x128@2x.png",
+    "src-tauri/icons/icon.icns",
+    "src-tauri/icons/icon.png"
+  ],
+  "new": [
+    "src/bundled/nomad-dashboard/plugin.d.ts",
+    "src/bundled/nomad-dashboard/plugin.js"
+  ],
+  "build_env": {
+    "BUZZ_BUILD_RELAY_POLICY": "{\"pinned\":\"team.nomadhouse.ai\",\"allowlist\":[]}",
+    "BUZZ_BUILDERLAB_URL": ""
+  },
+  "updates": {
+    "default": "stable",
+    "channels": [
+      {
+        "id": "stable",
+        "label": "Общий",
+        "endpoint": "https://updates.nomadhouse.ai/mac/stable/latest.json"
+      },
+      {
+        "id": "trial",
+        "label": "Пробный",
+        "endpoint": "https://updates.nomadhouse.ai/mac/beta/latest.json"
+      }
+    ]
+  }
+}

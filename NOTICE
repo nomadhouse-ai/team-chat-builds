@@ -1,12 +1,18 @@
 team-chat-builds: a build layer for our team chat apps.
 
-The apps built here come from Buzz, https://github.com/block/buzz-mobile,
-Copyright 2026 Block, Inc., licensed under the Apache License, Version 2.0.
+The apps built here come from Buzz, https://github.com/block/buzz-mobile and
+https://github.com/block/buzz-app, Copyright 2026 Block, Inc., licensed under the Apache License, Version 2.0.
 
 At build time we change these parts of it, listed in full in mobile/layer.json:
 - the bundle identifier, the app name and the signing team identifier;
 - the app name in the permission texts and the control widgets of the iOS app;
 - the app icon, the launch image and the pictures of the welcome screen.
+
+In the Mac app, listed in mac/layer.json and mac/nomadhub.patch:
+- the bundle identifier, the app name, the icon and brand pictures, the permission texts and rights;
+- where the owner's key is stored, and where updates come from;
+- programs cannot act as the signed-in person, and plugins from outside the app do not run;
+- a dashboard page is bundled.
 
 This project is not affiliated with or endorsed by Block, Inc. The name Buzz belongs
 to Block and is used here only to say where the code comes from.

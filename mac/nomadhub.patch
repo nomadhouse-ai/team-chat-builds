@@ -1,0 +1,120 @@
+diff --git a/crates/credential-store/src/lib.rs b/crates/credential-store/src/lib.rs
+index bf3755c..73f0118 100644
+--- a/crates/credential-store/src/lib.rs
++++ b/crates/credential-store/src/lib.rs
+@@ -28,7 +28,11 @@ pub fn dev_item(
+ pub const HUMAN_ACCOUNT: &str = "human";
+ pub const HUMAN_SERVICE: &str = human_service(cfg!(debug_assertions));
+ /// The human key's service before 1.0, which reads copy from.
+-pub const PREVIOUS_HUMAN_SERVICE: &str = human_store(cfg!(debug_assertions));
++pub const PREVIOUS_HUMAN_SERVICE: &str = if cfg!(debug_assertions) {
++    "xyz.block.buzz.desktop.identity.debug"
++} else {
++    "xyz.block.buzz.desktop.identity"
++};
+ /// Names the files kept for the human key store: sign-out records and locks,
+ /// backups. It stays the service from before 1.0, so files older builds wrote
+ /// are still found.
+@@ -36,17 +40,17 @@ pub const HUMAN_STORE: &str = human_store(cfg!(debug_assertions));
+ 
+ pub const fn human_service(debug: bool) -> &'static str {
+     if debug {
+-        "xyz.block.buzz.desktop.identity.debug"
++        "ai.nomadhouse.team.mac.identity.debug"
+     } else {
+-        "xyz.block.buzz.desktop.identity"
++        "ai.nomadhouse.team.mac.identity"
+     }
+ }
+ 
+ pub const fn human_store(debug: bool) -> &'static str {
+     if debug {
+-        "dev.local.buzz.foundation.identity.debug"
++        "ai.nomadhouse.team.mac.identity-store.debug"
+     } else {
+-        "dev.local.buzz.foundation.identity"
++        "ai.nomadhouse.team.mac.identity-store"
+     }
+ }
+ 
+diff --git a/crates/plugin-manager/src/trust.rs b/crates/plugin-manager/src/trust.rs
+index 9e75ee3..4738215 100644
+--- a/crates/plugin-manager/src/trust.rs
++++ b/crates/plugin-manager/src/trust.rs
+@@ -80,9 +80,11 @@ pub fn load(root: &Path, env: Option<OsString>) -> Trust {
+         },
+         Err(reason) => Status::Invalid { reason },
+     };
++    // NomadHub: no external plugin runs. An empty policy, never an absent one.
++    let _ = status;
+     Trust {
+         path: Some(path),
+-        status,
++        status: Status::Ready(Policy::default()),
+     }
+ }
+ 
+diff --git a/src-tauri/src/credential_service/owner.rs b/src-tauri/src/credential_service/owner.rs
+index 5d0123a..ab5d6bd 100644
+--- a/src-tauri/src/credential_service/owner.rs
++++ b/src-tauri/src/credential_service/owner.rs
+@@ -40,6 +40,8 @@ impl CredentialService {
+         params: &[String],
+         connection: Option<(SocketAddr, SocketAddr)>,
+     ) -> Result<String, Failure> {
++        // NomadHub: no program acts as the human, and no window asks to.
++        return Err(Failure::new("denied", "NomadHub does not let other programs act as you"));
+         // A tool that names no relay pairs for the community open in Buzz.
+         let (client, relay) = match params {
+             [client] => (client, self.0.pairings.active()?),
+@@ -70,6 +72,9 @@ impl CredentialService {
+         method: &str,
+         params: &[String],
+     ) -> Result<String, Failure> {
++        // NomadHub: nothing approved earlier acts either. "revoked", as for any token this
++        // app no longer knows: an agent's process that has ended lands here too.
++        return Err(Failure::revoked());
+         let (record, generation) = self.0.pairings.admit(token, self.human().await).await?;
+         // A pairing restored from an earlier build may name a relay this one blocks.
+         crate::relay_policy::allowed(&record.relay)
+diff --git a/src-tauri/src/update_channels.rs b/src-tauri/src/update_channels.rs
+index 8734748..5a019b5 100644
+--- a/src-tauri/src/update_channels.rs
++++ b/src-tauri/src/update_channels.rs
+@@ -79,6 +79,7 @@ pub(crate) async fn update_channel_check<R: tauri::Runtime>(
+     channel: String,
+     allow_older: Option<bool>,
+ ) -> Result<Option<serde_json::Value>, String> {
++    let _ = allow_older;
+     let config = config
+         .inner()
+         .as_ref()
+@@ -94,9 +95,8 @@ pub(crate) async fn update_channel_check<R: tauri::Runtime>(
+             url::Url::parse(&channel.endpoint).map_err(|e| e.to_string())?
+         ])
+         .map_err(|e| e.to_string())?
+-        .version_comparator(move |current, remote| {
+-            remote.version > current || (allow_older == Some(true) && remote.version < current)
+-        })
++        // NomadHub: the feed is not signed, so an older version is never offered.
++        .version_comparator(|current, remote| remote.version > current)
+         .header("Cache-Control", "no-cache")
+         .map_err(|e| e.to_string())?
+         .timeout(Duration::from_secs(30))
+diff --git a/src/features/messages/follow-up-queue.ts b/src/features/messages/follow-up-queue.ts
+index 0e559a8..b82a6fe 100644
+--- a/src/features/messages/follow-up-queue.ts
++++ b/src/features/messages/follow-up-queue.ts
+@@ -200,8 +200,11 @@ function createQueue(session: RelaySession) {
+           message: saved,
+           restored: true,
+           recovered: true,
++          // NomadHub: any program can write the saved queue, so no restored row waits for
++          // Resume; each waits for its own Send.
++          resumeCancelled: true,
+           // A recovered send waits for its own Send in every window, not Resume.
+-          ...(saved.held ? { recoveredSend: true, resumeCancelled: true } : {}),
++          ...(saved.held ? { recoveredSend: true } : {}),
+           ...followUpMessage(session, saved),
+         };
+       });

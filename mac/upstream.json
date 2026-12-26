@@ -1,9 +1,9 @@
 {
   "repository": "https://github.com/block/buzz-app",
-  "tag": "v1.0.21",
-  "commit": "f5188de0b85e9fe0e57009a77a1c135d632b8738",
+  "tag": "v1.0.22",
+  "commit": "3076796f4adab620be15e16cc26fdc59d057cb4c",
   "stock": {
-    "url": "https://github.com/block/buzz-app/releases/download/v1.0.21/Buzz_1.0.21_aarch64.dmg",
-    "sha256": "55f169dfe7c2341e085a5b1ebc4d7439ac7fb2fae18f4befb248a198eaca8306"
+    "url": "https://github.com/block/buzz-app/releases/download/v1.0.22/Buzz_1.0.22_aarch64.dmg",
+    "sha256": "02bfc199fe38f4d23d09e389cf837fa52bbfcee0ec713f783e7efedc1c374f60"
   }
 }

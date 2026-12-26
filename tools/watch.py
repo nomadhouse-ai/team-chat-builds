@@ -23,7 +23,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 REPOSITORY = "nomadhouse-ai/team-chat-builds"
 URL = f"https://github.com/{REPOSITORY}"
-REF = "refs/heads/main"
+REF = "refs/heads/rehearsal/watch"
 UPSTREAM = {"mac": "https://github.com/block/buzz-app", "phone": "https://github.com/block/buzz-mobile"}
 PINS = {"mac": "mac/upstream.json", "phone": "upstream.json"}
 TAG = {"mac": re.compile(r"v\d+\.\d+\.\d+"), "phone": re.compile(r"mobile-v\d+\.\d+\.\d+-rc\.\d+")}

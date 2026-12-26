@@ -229,6 +229,7 @@ jobs:
         working-directory: dist
         run: |
           test "$(find . -mindepth 1 | LC_ALL=C sort | tr '\n' ' ')" = "./NomadHub.app.zip ./SHA256SUMS ./build.json "
+          test -f SHA256SUMS -a ! -L SHA256SUMS
           test -f NomadHub.app.zip -a ! -L NomadHub.app.zip
           test -f build.json -a ! -L build.json
           # The sums are counted here, of these files; the manifest of the build only has to agree.

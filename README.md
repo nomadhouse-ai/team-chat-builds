@@ -88,46 +88,51 @@ and a run started by hand always build both, because signing takes the archive o
 
 ## Watching upstream
 
-The watch is a script a schedule runs every hour on one Mac (`tools/watch.py`). No job of this repository may
-write to it. The script runs no upstream code, never merges and cannot sign.
+A schedule runs `tools/watch.py` every hour on one Mac. No job of this repository may write to it. The script
+runs nothing of upstream's, never merges and cannot sign.
 
-It works in a checkout of its own, which it moves to `origin/main` at the start of every run. Make it once,
-in an empty folder, with the noreply identity its commits carry:
+It compares the world as it is now with our pins, so it remembers nothing: what is unresolved is found again
+next hour, and missed runs lose nothing.
+
+Put a checkout in an empty folder on a commit of `main` you have read, with the noreply identity the watch's
+commits carry. It never updates itself; move it by hand when it says it is older than `main`.
 
 ```sh
-git clone -c watch.own=true -c user.name=NAME -c user.email=NOREPLY https://github.com/nomadhouse-ai/team-chat-builds repo
+git clone -c user.name=NAME -c user.email=NOREPLY https://github.com/nomadhouse-ai/team-chat-builds repo
+git -C repo checkout --detach COMMIT
 ```
 
-It uses the `gh` and git sign-in of that Mac, and keeps what it remembers next to the checkout.
-Whoever is woken runs `look` again, which also prints what woke, and then `propose`.
+It uses the `gh` and git sign-in of that Mac.
 
 | Command | What it does |
 |---|---|
-| `python3 repo/tools/watch.py look` | Reads only. Exit 0 wakes somebody: a version to propose, or an alarm. Any other code is quiet |
-| `python3 repo/tools/watch.py propose mac` (or `phone`) | Looks again, moves the pin on a branch, opens the pull request. Safe to run again |
+| `python3 -I repo/tools/watch.py look` | Changes nothing on GitHub. Exit 0 wakes somebody, 1 is quiet |
+| `python3 -I repo/tools/watch.py propose mac` (or `phone`) | Looks again and opens the pull request |
 
-`look`, within 60 seconds:
+`look` reads our pins and `skip.txt` from GitHub at the commit `main` names, and wakes on every run while
+something needs a person:
 
-- Mac: the highest stable tag `vX.Y.Z` above ours whose release, asked for by that tag, has the disk image.
-  A tag without it for more than 24 hours is an alarm.
-- Phone: a new App Store version, taken at the last `rc` of it made before it came out.
-- Every published security advisory of `block/buzz-app`, `block/buzz-mobile` and `block/buzz` that is not in
-  `skip.txt` is news and makes a proposal urgent.
-- Both pinned tags are checked first; a moved one stops both platforms.
-- A version is handled when an open pull request to `main` from this repository, on the branch
-  `upstream/<platform>-<tag>`, pins that tag and commit. A branch without one is finished or replaced by
-  `propose` if it holds only the watch's own commit; anything else, or a pull request closed without a line in
-  `skip.txt`, is an alarm.
-- A source that does not answer, or answers in another shape, is tried three times and is an alarm when the
-  next look gets nothing either. The same news wakes at most once in 6 hours, and a gap of more than 3 hours
-  without a complete look is said at the next run. An error or the script's own time limit is an alarm too.
+- a new version to propose: for the Mac the highest stable tag `vX.Y.Z` above ours whose release has the disk
+  image; for the phone a new App Store version, taken at the last `rc` of it made before it came out;
+- a published security advisory of `block/buzz-app`, `block/buzz-mobile` or `block/buzz` not in `skip.txt`;
+- a pinned tag that moved or is gone, which also stops every proposal;
+- a pull request of the watch closed without a line in `skip.txt`;
+- a tag whose disk image is still missing 24 hours after its commit;
+- the checkout's `watch.py` or `risk.py` differing from `main`.
 
-The pull request carries the label `upstream`, what a script counted (`tools/risk.py`: keys, sign-in, updates,
-rights, dependencies, build scripts, Xcode project files, attributes, links, file modes, binary files,
-`relayed-from`, new outside addresses, network calls without an address, files the script does not know, our
-patched and listed files) and upstream's release notes as data. The full report and the code difference stay
-next to the checkout. It starts the ordinary checks. A person reads it, merges it and starts the signing; to
-leave a version or an advisory out, add a line with the reason to `skip.txt`.
+A version is proposed until an open pull request from this repository to `main` carries the whole pin:
+repository, tag, commit and, for the Mac, the image's address and digest.
+
+A source that does not answer, or answers in another shape, is tried three times and printed. One silent run is
+quiet. The only thing kept is an empty file `looked` beside the checkout, touched when every source answered:
+when it is missing, older than 3 hours or dated in the future, `look` wakes. So does an unexpected error.
+
+`propose` works in a fresh clone at that commit of `main`, on a new branch
+`upstream/<platform>-<tag>-<first 7 of main>`. It never writes to a branch that is already there: if the name
+exists, look at it and delete it. The pull request carries the label `upstream`, what a script counted
+(`tools/risk.py`) and upstream's release notes as data; the full report and the code difference stay in
+`reports/` beside the checkout. A person reads it, merges it and starts the signing; to leave a version or an
+advisory out, add a line with the reason to `skip.txt`.
 
 Where the usual address of github.com is slow, `WATCH_GIT_RESOLVE=github.com:443:ADDRESS` in the schedule's
 environment sends git there.

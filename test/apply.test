@@ -609,6 +609,12 @@ def check_attest(case, job, names):
 
     case.assertNotEqual(made(extra=linked), 0)
 
+    def linked_manifest():
+        (dist / "SHA256SUMS").rename(folder / "sums")
+        (dist / "SHA256SUMS").symlink_to(folder / "sums")
+
+    case.assertNotEqual(made(extra=linked_manifest), 0)
+
 
 class Workflow(unittest.TestCase):
     def setUp(self):

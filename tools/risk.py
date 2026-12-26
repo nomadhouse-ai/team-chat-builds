@@ -37,14 +37,19 @@ ORDINARY = (
     r"\.prettierignore|\.dockerignore)$"
 )
 RELAYED = re.compile(r"relayed[-_]?from", re.I)
-HOST = re.compile(r"\b(?:https?|wss?)://([A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+)", re.I)
+HOST = re.compile(r"\b(?:https?|wss?)://(\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+)", re.I)
 # Ways to open a connection that need no address with a scheme.
 NETWORK = re.compile(
     r"NWEndpoint|NWConnection|NWListener|CFStreamCreatePairWith|getStreamsToHost|InetSocketAddress|InternetAddress|"
     r"(?<![A-Za-z0-9_])(?:Secure|Raw|RawSecure|Server|SSL|Datagram|RawDatagram)?Socket(?:\.(?:connect|bind))?\s*\(|"
     r"(?:Tcp|Udp|Unix)(?:Stream|Listener|Socket)::|to_socket_addrs|lookup_host|"
-    r"\bnet\.(?:Socket|connect|createConnection)|\bdgram\."
+    r"\bnet\.(?:Socket|connect|createConnection)|\bdgram\.|"
+    # A host given on its own: URLComponents, a URL builder, an IPv6 address written out.
+    r"URLComponents|\.host\s*(?:\(|=(?!=))|"
+    r"""["'\[](?:[0-9A-Fa-f]{1,4}:){2,7}:?(?::?[0-9A-Fa-f]{1,4}){0,6}["'\]]|["']::[0-9A-Fa-f]{0,4}["']"""
 )
+# Where a crate names its build script.
+CARGO_BUILD = re.compile(r"^[+-]\s*build\s*=")
 
 
 def git(tree, *args, fine=(0,)):
@@ -112,6 +117,8 @@ def assess(tree, old, new, patched=(), listed=()):
             if line.startswith(("--- a/", "+++ b/")):
                 current = line[6:].rstrip("\t")
         elif line[:1] in ("+", "-"):
+            if CARGO_BUILD.search(line) and current and current.split("/")[-1] == "Cargo.toml":
+                add("build scripts", current)
             if RELAYED.search(line):
                 add("relayed-from", current)
             if line[0] == "+":
@@ -120,7 +127,7 @@ def assess(tree, old, new, patched=(), listed=()):
                     add("network calls without an address", current)
     if hosts:
         # git grep answers 1 for "no match"; anything else is an error and stops the report.
-        known = git(tree, "grep", "-h", "-o", "-I", "-i", "-E", r"(https?|wss?)://[a-z0-9.-]+", old, "--",
+        known = git(tree, "grep", "-h", "-o", "-I", "-i", "-E", r"(https?|wss?)://(\[[0-9a-f:.]+\]|[a-z0-9.-]+)", old, "--",
                     fine=(0, 1))
         if unseen := sorted(hosts - {host.lower() for host in HOST.findall(known)}):
             found["new outside addresses"] = unseen

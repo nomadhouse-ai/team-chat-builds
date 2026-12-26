@@ -12,7 +12,7 @@ import sys
 NEITHER = (
     "README.md", "LICENSE", "NOTICE",
     # The watch and its tests are no part of either app; the layer job runs the tests every time.
-    "tools/watch.py", "tools/watch_core.py", "tools/risk.py", "test/watch.test", "skip.txt",
+    "tools/watch.py", "tools/risk.py", "test/watch.test", "skip.txt",
 )
 ONLY = {
     "phone": ("mobile/", "upstream.json", "test/apply.test", ".github/workflows/build-ios.yml"),

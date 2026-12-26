@@ -10,6 +10,9 @@ At build time we change these parts of it, listed in full in mobile/layer.json a
 - the push gateway, a dashboard entry, what one sender's notification shows, and the attachment
   tags an edited message keeps.
 
+For Android, listed in the android section of mobile/layer.json and in mobile/android.patch: the same,
+and the application identifier, the launcher and status bar icons and the launch image.
+
 In the Mac app, listed in mac/layer.json and mac/nomadhub.patch:
 - the bundle identifier, the app name, the icon and brand pictures, the permission texts and rights;
 - where the owner's key is stored, and where updates come from;

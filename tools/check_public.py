@@ -17,7 +17,15 @@ PATTERNS = {
 
 # Upstream's identifier from before 1.0 reads like a machine name, and our patches quote it.
 # This machine's own loopback address names no server.
-HARMLESS = r"dev\.local\.buzz\.foundation|(?<![\w.])127\.0\.0\.1(?![\w.])"
+# One Android library has a four-part version, which Gradle's list names.
+HARMLESS = (
+    r"dev\.local\.buzz\.foundation|(?<![\w.])127\.0\.0\.1(?![\w.])"
+    r'|name="annotations" version="4\.1\.1\.4"'
+)
+
+# Firebase's Android API key ships inside every app that uses it and is not a secret.
+# It is allowed only as that setting, in the one file that holds the settings.
+PUBLIC_KEY = {"mobile/layer.json": r'"BUZZ_FIREBASE_API_KEY": "AIza[\w-]{35}"'}
 
 
 def files(root):
@@ -36,6 +44,8 @@ def main(root):
     for path in files(root):
         text = path.read_bytes().decode("latin-1")
         text = re.sub(HARMLESS, "", text)
+        if allowed := PUBLIC_KEY.get(path.relative_to(root).as_posix()):
+            text = re.sub(allowed, "", text)
         for kind, pattern in PATTERNS.items():
             if re.search(pattern, text):
                 found.append(f"{path.relative_to(root)}: looks like a {kind}")

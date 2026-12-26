@@ -1,0 +1,151 @@
+name: build-android
+
+# "android-build" runs upstream code: it can only read this repository and holds nothing to steal.
+# "android-attest" signs the provenance note and runs no upstream code. Job names are our
+# own: the branch protection goes by them.
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: build-android-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  android-build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    outputs:
+      releasable: ${{ steps.layer.outputs.releasable }}
+    env:
+      BUILD_NUMBER: ${{ github.run_number }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Does this change touch the phone app?
+        id: changes
+        run: |
+          build=$(python3 tools/affected.py phone)
+          echo "build=$build" >> "$GITHUB_OUTPUT"
+      - name: Fetch the pinned source and add our tests only
+        if: steps.changes.outputs.build != 'false'
+        id: layer
+        run: |
+          python3 tools/layer.py fetch "$RUNNER_TEMP/upstream"
+          python3 tools/layer.py apply-tests "$RUNNER_TEMP/upstream" --platform android
+          python3 tools/layer.py dart-defines > "$RUNNER_TEMP/defines.json"
+          python3 tools/layer.py android-env >> "$GITHUB_ENV"
+          echo "VERSION=$(python3 tools/layer.py version)" >> "$GITHUB_ENV"
+          echo "releasable=$(python3 tools/layer.py releasable)" >> "$GITHUB_OUTPUT"
+          echo "JAVA_HOME=$JAVA_HOME_17_X64" >> "$GITHUB_ENV"
+          # The Flutter version is the one the pinned source names (Hermit).
+          echo "$RUNNER_TEMP/upstream/bin" >> "$GITHUB_PATH"
+      - name: Install dependencies from the lock file
+        if: steps.changes.outputs.build != 'false'
+        working-directory: ${{ runner.temp }}/upstream
+        run: flutter pub get --enforce-lockfile
+      - name: Our tests fail on upstream's code
+        if: steps.changes.outputs.build != 'false'
+        working-directory: ${{ runner.temp }}/upstream
+        run: |
+          # Each must compile and then fail.
+          if flutter test --no-pub --reporter expanded --plain-name 'nomadhub:' \
+            test/nomadhub test/features/channels/message_edit_sheet_test.dart > "$RUNNER_TEMP/red.log" 2>&1; then
+            echo "::error::passed without the layer"; exit 1
+          fi
+          grep -F "+0 -5: Some tests failed" "$RUNNER_TEMP/red.log" || { tail -n 80 "$RUNNER_TEMP/red.log"; exit 1; }
+          grep -F "[E]" "$RUNNER_TEMP/red.log"
+      - name: Apply the rest of the layer
+        if: steps.changes.outputs.build != 'false'
+        run: python3 tools/layer.py apply "$RUNNER_TEMP/upstream" --platform android
+      - name: Tests of the patched code
+        if: steps.changes.outputs.build != 'false'
+        working-directory: ${{ runner.temp }}/upstream
+        run: >-
+          flutter test --no-pub --reporter expanded
+          test/nomadhub test/features/channels/message_edit_sheet_test.dart test/shared/push
+      - name: Gradle's wrapper is the expected one, and a changed sum stops Gradle
+        if: steps.changes.outputs.build != 'false'
+        working-directory: ${{ runner.temp }}/upstream
+        run: |
+          flutter build apk --config-only --release --no-pub
+          python3 "$GITHUB_WORKSPACE/tools/layer.py" check-wrapper "$PWD"
+          # The refusal is tried on a copy: the list the release build reads is never written.
+          copy="$RUNNER_TEMP/tampered"
+          cp -a "$PWD" "$copy"
+          python3 "$GITHUB_WORKSPACE/tools/layer.py" tamper "$copy"
+          if (cd "$copy/android" && ./gradlew --no-daemon help) > "$RUNNER_TEMP/tamper.log" 2>&1; then
+            echo "::error::Gradle accepted a changed sum"; exit 1
+          fi
+          grep -F "Dependency verification failed" "$RUNNER_TEMP/tamper.log" || { tail -n 60 "$RUNNER_TEMP/tamper.log"; exit 1; }
+          rm -rf "$copy"
+      - name: Build the release APK without signing
+        if: steps.changes.outputs.build != 'false'
+        working-directory: ${{ runner.temp }}/upstream
+        run: |
+          # The list in the tree is this commit's, before the release build and after it.
+          same_list() {
+            git -C "$GITHUB_WORKSPACE" show "$GITHUB_SHA:mobile/files/android/gradle/verification-metadata.xml" |
+              cmp - android/gradle/verification-metadata.xml
+          }
+          same_list
+          flutter build apk --release --no-pub --target-platform android-arm,android-arm64 \
+            --build-name="$VERSION" --build-number="$BUILD_NUMBER" \
+            --dart-define-from-file="$RUNNER_TEMP/defines.json"
+          same_list
+      - name: Check lock files and the app
+        if: steps.changes.outputs.build != 'false'
+        run: |
+          python3 tools/layer.py check-locks "$RUNNER_TEMP/upstream"
+          built="$RUNNER_TEMP/upstream/build/app/outputs/flutter-apk/app-release.apk"
+          python3 tools/layer.py check-apk "$built" "$BUILD_NUMBER"
+          mkdir dist
+          cp "$built" dist/NomadHub.apk
+          (cd dist && shasum -a 256 NomadHub.apk > SHA256SUMS)
+      - name: Say whether it may be signed
+        if: steps.changes.outputs.build != 'false' && steps.layer.outputs.releasable != 'true'
+        run: echo "Not releasable - the Firebase values are placeholders, so there are no notifications and no provenance note." | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: steps.changes.outputs.build != 'false'
+        with:
+          name: ${{ steps.layer.outputs.releasable == 'true' && 'nomadhub-apk' || 'nomadhub-apk-not-releasable' }}
+          path: dist/
+          if-no-files-found: error
+          compression-level: 0
+
+  android-attest:
+    needs: android-build
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && needs.android-build.outputs.releasable == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      id-token: write
+      attestations: write
+    steps:
+      - name: Only the branch main, spelled exactly so
+        run: test "$GITHUB_REF" = refs/heads/main
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: nomadhub-apk
+          path: dist
+      - name: Check the files
+        working-directory: dist
+        run: |
+          test "$(find . -mindepth 1 | LC_ALL=C sort | tr '\n' ' ')" = "./NomadHub.apk ./SHA256SUMS "
+          test -f SHA256SUMS -a ! -L SHA256SUMS
+          test -f NomadHub.apk -a ! -L NomadHub.apk
+          # The sums are counted here, of these files; the manifest of the build only has to agree.
+          sums=$(sha256sum NomadHub.apk)
+          test "$sums" = "$(cat SHA256SUMS)"
+          { echo '```'; echo "$sums"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: dist/NomadHub.apk

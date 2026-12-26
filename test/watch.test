@@ -736,6 +736,13 @@ class Risk(Temp):
             self.assertIn(name, report["found"].get(kind, []), kind)
         self.assertTrue(report["needs_a_person"])
 
+    def test_the_gradle_verification_list_is_a_dependency_change(self):
+        name = "android/gradle/verification-metadata.xml"
+        report = self.report({name: "<verification-metadata/>\n"})
+        self.assertIn(name, report["found"].get("dependencies", []))
+        # It lies under gradle/, so a person is still asked, as for anything there.
+        self.assertIn(name, report["found"]["build scripts"])
+
     def test_files_that_run_at_build_time_are_build_scripts(self):
         names = ["android/app/build.gradle", "android/settings.gradle.kts", "vite.config.ts", "ios/Podfile",
                  "Package.swift", ".cargo/config.toml", ".pnpmfile.cjs", "pnpm-workspace.yaml"]

@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- NomadHub's status bar icon, drawn only by its alpha: the windows are cut
+     out. The file keeps upstream's name, which its code refers to. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="96"
+    android:viewportHeight="96">
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:fillType="evenOdd"
+        android:pathData="M6,33.3 L48,8.1 L90,33.3 V77 H39.6 L20.3,91.3 V77 H6 Z M41.5,53.8 A9.9,9.9 0,1 1,21.7 53.8 A9.9,9.9 0,1 1,41.5 53.8 Z M55.3,44.7 H73.5 V62.9 H55.3 Z" />
+    <path
+        android:pathData="M6,33.3 L48,8.1 L90,33.3 V77 H39.6 L20.3,91.3 V77 H6 Z"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeLineJoin="round"
+        android:strokeWidth="4.6" />
+</vector>

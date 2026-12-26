@@ -1,0 +1,22 @@
+diff --git a/lib/shared/push/push_wake_resolver.dart b/lib/shared/push/push_wake_resolver.dart
+index 3c86167..60962a1 100644
+--- a/lib/shared/push/push_wake_resolver.dart
++++ b/lib/shared/push/push_wake_resolver.dart
+@@ -17,6 +17,7 @@ import '../relay/relay_query_response.dart';
+ import '../relay/relay_session.dart' show buildNip98AuthHeader;
+ import '../relay/thread_reference.dart' show isBroadcastReply;
+ import '../utils/string_utils.dart';
++import 'nomadhub_quiet_sender.dart';
+ import 'notification_body.dart';
+ import 'push_wake_avatars.dart';
+ import 'push_wake_eligibility.dart';
+@@ -740,7 +741,8 @@ Future<void> _resolveCommunity(
+           sender: sender,
+           createdAt: createdAt,
+           title: shortPubkey(event.pubkey),
+-          body: body,
++          // NomadHub: this sender's notification never carries the message text.
++          body: sender == nomadHubQuietSender ? nomadHubQuietBody : body,
+           conversationId: '${community.id}:$channelId',
+           category: category,
+           target: PushWakeTarget(

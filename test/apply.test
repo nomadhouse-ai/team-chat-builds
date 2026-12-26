@@ -14,6 +14,8 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import zipfile
+from xml.etree import ElementTree
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -21,6 +23,16 @@ LAYER = ROOT / "mobile"
 TOOL = ROOT / "tools" / "layer.py"
 CHECK_PUBLIC = ROOT / "tools" / "check_public.py"
 WORKFLOW = ROOT / ".github" / "workflows" / "build-ios.yml"
+ANDROID_WORKFLOW = ROOT / ".github" / "workflows" / "build-android.yml"
+WAKE = "lib/shared/push/push_wake_resolver.dart"
+QUIET_DART = "lib/shared/push/nomadhub_quiet_sender.dart"
+GRADLE = "android/app/build.gradle.kts"
+FIREBASE = {
+    "BUZZ_FIREBASE_APP_ID": "1:123456789012:android:0123456789abcdef",
+    "BUZZ_FIREBASE_API_KEY": "AIza" + "b" * 35,
+    "BUZZ_FIREBASE_PROJECT_ID": "nomadhub-test",
+    "BUZZ_FIREBASE_SENDER_ID": "123456789012",
+}
 PLIST = "ios/Runner/Info.plist"
 RESOLVED = "ios/Runner.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved"
 RESOLVER = "ios/BuzzPushKit/Sources/BuzzPushKit/BuzzPushNotificationResolver.swift"
@@ -31,8 +43,37 @@ QUIET = "ios/BuzzPushKit/Sources/BuzzPushKit/NomadHubQuietSender.swift"
 QUIET_KEY = "cdcb0acaef06a8f9ef3afdadf5553d130ca94d04b52204b6e608710ff2614b95"
 
 
-def layer_list():
-    return json.loads((LAYER / "layer.json").read_text())
+RESOURCES = {
+    "BUZZ_FIREBASE_APP_ID": "google_app_id",
+    "BUZZ_FIREBASE_API_KEY": "google_api_key",
+    "BUZZ_FIREBASE_PROJECT_ID": "project_id",
+    "BUZZ_FIREBASE_SENDER_ID": "gcm_defaultSenderId",
+}
+
+
+def table(named):
+    """What `aapt2 dump resources` prints for these string resources; a tuple is several variants."""
+    lines = ["Binary APK", "Package name=ai.nomadhouse.team id=7f", "  type string id=0f entryCount=9"]
+    for number, (name, values) in enumerate(named.items()):
+        lines.append(f"    resource 0x7f0f{number:04x} string/{name}")
+        for index, value in enumerate(values if isinstance(values, tuple) else (values,)):
+            lines.append(f'      ({"" if not index else "ru"}) "{value}"')
+    return "\n".join(lines) + "\n"
+
+
+def layer_list(platform=None):
+    """The layer as one build sees it: what all share, plus its platform's own."""
+    spec = json.loads((LAYER / "layer.json").read_text())
+    extra = spec.pop("android")
+    if platform == "android":
+        for key, value in extra.items():
+            if isinstance(value, list):
+                spec[key] = spec.get(key, []) + value
+            elif key in ("expect", "words", "replace"):
+                spec[key] = {**spec.get(key, {}), **value}
+            else:
+                spec[key] = value
+    return spec
 
 
 def run(*args, script=TOOL):
@@ -84,10 +125,10 @@ def hunks(patch):
     return found
 
 
-def fake_patched_files(tree):
+def fake_patched_files(tree, platform=None):
     """Files holding exactly what our patches expect, filler elsewhere."""
     files = {}
-    for patch in layer_list()["patches"]:
+    for patch in layer_list(platform)["patches"]:
         for name, start, old, _ in hunks((LAYER / patch).read_text()):
             files.setdefault(name, {}).update(enumerate(old, start))
     for name, lines in files.items():
@@ -101,36 +142,55 @@ class Temp(unittest.TestCase):
 
 
 class Apply(Temp):
+    PLATFORM = None
+    # Files our patches change, and something each must hold afterwards.
+    PATCHED = {
+        RESOLVER: "NomadHubQuietSender.pubkey",
+        SHEET: "tag.firstOrNull == 'imeta'",
+        SHEET_TEST: "nomadhub: a new caption",
+    }
+
+    def platform(self):
+        return ["--platform", self.PLATFORM] if self.PLATFORM else []
+
+    def spec(self):
+        return layer_list(self.PLATFORM)
+
     def setUp(self):
         super().setUp()
         self.tree = self.tmp / "upstream"
-        spec = layer_list()
-        for name, lines in spec["expect"].items():
-            write(self.tree / name, "\n".join(lines) + "\n")
+        spec = self.spec()
+        content = {name: "".join(line + "\n" for line in lines) for name, lines in spec["expect"].items()}
+        for name, pairs in spec["words"].items():
+            content[name] = content.get(name, "") + "".join(f"\t{old}\n" for old, _ in pairs)
+        for name, text in content.items():
+            write(self.tree / name, text)
         write(
             self.tree / spec["product"]["named_in"],
             '\tPRODUCT_NAME = "$(TARGET_NAME)";\n' + f"\tPRODUCT_NAME = {spec['product']['name']};\n" * 3,
         )
-        for name, pairs in spec["words"].items():
-            write(self.tree / name, "".join(f"\t{old}\n" for old, _ in pairs))
         for name in spec["pictures"]:
             write(self.tree / name, "old picture")
         for folder in spec["folders"]:
             write(self.tree / folder / "Contents.json", "{}")
             write(self.tree / folder / "old.png", "old picture")
-        fake_patched_files(self.tree)
+        fake_patched_files(self.tree, self.PLATFORM)
+        for name in spec["new"]:
+            (self.tree / name).parent.mkdir(parents=True, exist_ok=True)
         for name in spec["tests"] + spec["settings"]:
             (self.tree / name).parent.parent.mkdir(parents=True, exist_ok=True)
         # The real hashes are upstream's; the fake files get their own.
         self.layer = self.tmp / "mobile"
         shutil.copytree(LAYER, self.layer)
+        written = json.loads((LAYER / "layer.json").read_text())
         for name in spec["replace"]:
             write(self.tree / name, f"theirs {name}\n")
-            spec["replace"][name] = hashlib.sha256(f"theirs {name}\n".encode()).hexdigest()
-        write(self.layer / "layer.json", json.dumps(spec))
+            section = written if name in written["replace"] else written["android"]
+            section["replace"][name] = hashlib.sha256(f"theirs {name}\n".encode()).hexdigest()
+        write(self.layer / "layer.json", json.dumps(written))
 
     def apply(self, layer=None, command="apply"):
-        return run(command, self.tree, "--layer", layer or self.layer)
+        return run(command, self.tree, "--layer", layer or self.layer, *self.platform())
 
     def assert_refused(self, result, name):
         self.assertNotEqual(result.returncode, 0, result.stdout)
@@ -139,7 +199,7 @@ class Apply(Temp):
     def test_applies(self):
         result = self.apply()
         self.assertEqual(result.returncode, 0, result.stderr)
-        spec = layer_list()
+        spec = self.spec()
         for name in spec["new"] + spec["pictures"] + spec["tests"] + spec["settings"] + list(spec["replace"]):
             self.assertEqual((self.tree / name).read_bytes(), (LAYER / "files" / name).read_bytes())
         for folder, names in spec["folders"].items():
@@ -147,27 +207,27 @@ class Apply(Temp):
         for name in spec["words"]:
             self.assertNotRegex((self.tree / name).read_text(), r"\bBuzz\b")
         self.assertIn("NomadHub", (self.tree / PLIST).read_text())
-        self.assertIn("NomadHubQuietSender.pubkey", (self.tree / RESOLVER).read_text())
-        self.assertIn("tag.firstOrNull == 'imeta'", (self.tree / SHEET).read_text())
-        self.assertIn("nomadhub: a new caption", (self.tree / SHEET_TEST).read_text())
+        for name, text in self.PATCHED.items():
+            self.assertIn(text, (self.tree / name).read_text())
 
     def test_tests_first_then_the_rest(self):
         before = snapshot(self.tree)
         first = self.apply(command="apply-tests")
         self.assertEqual(first.returncode, 0, first.stderr)
         after = snapshot(self.tree)
-        spec = layer_list()
+        spec = self.spec()
         self.assertEqual(
             sorted(name for name in after if after[name] != before.get(name)),
             sorted([SHEET_TEST, *spec["tests"], *spec["settings"]]),
         )
         rest = self.apply()
         self.assertEqual(rest.returncode, 0, rest.stderr)
-        self.assertIn("NomadHubQuietSender.pubkey", (self.tree / RESOLVER).read_text())
+        for name, text in self.PATCHED.items():
+            self.assertIn(text, (self.tree / name).read_text())
 
     def test_changed_line_beside_a_patch_names_the_file_and_changes_nothing(self):
         checked = set()
-        for patch in layer_list()["patches"]:
+        for patch in self.spec()["patches"]:
             for name, start, _, first in hunks((LAYER / patch).read_text()):
                 path = self.tree / name
                 original = path.read_text()
@@ -179,17 +239,21 @@ class Apply(Temp):
                 self.assertEqual(snapshot(self.tree), before, name)
                 path.write_text(original)
                 checked.add(name)
-        self.assertEqual(checked, {RESOLVER, SHEET, SHEET_TEST})
+        self.assertEqual(checked, set(self.PATCHED))
 
     def test_changed_replaced_file_is_refused(self):
-        self.assertEqual(list(layer_list()["replace"]), [REGISTRY])
-        (self.tree / REGISTRY).write_text("upstream registers something now\n")
-        before = snapshot(self.tree)
-        self.assert_refused(self.apply(), REGISTRY)
-        self.assertEqual(snapshot(self.tree), before)
+        self.assertIn(REGISTRY, self.spec()["replace"])
+        for name in self.spec()["replace"]:
+            path = self.tree / name
+            original = path.read_bytes()
+            path.write_bytes(original + b"upstream added a line\n")
+            before = snapshot(self.tree)
+            self.assert_refused(self.apply(), name)
+            self.assertEqual(snapshot(self.tree), before)
+            path.write_bytes(original)
 
     def test_upstream_file_where_ours_is_added_is_refused(self):
-        spec = layer_list()
+        spec = self.spec()
         for name in spec["tests"] + spec["settings"]:
             write(self.tree / name, "theirs\n")
             for command in ("apply-tests", "apply"):
@@ -269,27 +333,30 @@ class Apply(Temp):
     @unittest.skipUnless(os.environ.get("UPSTREAM_DIR"), "UPSTREAM_DIR is not set")
     def test_pinned_source(self):
         source = Path(os.environ["UPSTREAM_DIR"])
-        spec = layer_list()
+        spec = self.spec()
         patched = [hunk[0] for patch in spec["patches"] for hunk in hunks((LAYER / patch).read_text())]
         names = [*spec["expect"], *spec["words"], *spec["pictures"], spec["product"]["named_in"]]
         names += [*spec["replace"], *patched]
         copy = self.tmp / "sparse"
         for name in spec["tests"] + spec["settings"]:
             (copy / name).parent.parent.mkdir(parents=True, exist_ok=True)
+        for name in spec["new"]:
+            (copy / name).parent.mkdir(parents=True, exist_ok=True)
         for name in names:
             (copy / name).parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(source / name, copy / name)
         for folder in spec["folders"]:
             shutil.copytree(source / folder, copy / folder)
-        tests = run("apply-tests", copy)
+        tests = run("apply-tests", copy, *self.platform())
         self.assertEqual(tests.returncode, 0, tests.stderr)
-        first = run("apply", copy)
+        first = run("apply", copy, *self.platform())
         self.assertEqual(first.returncode, 0, first.stderr)
         for name in spec["words"]:
-            with (copy / name).open("rb") as handle:
-                plistlib.load(handle)
+            if name.endswith(".plist"):
+                with (copy / name).open("rb") as handle:
+                    plistlib.load(handle)
         applied = snapshot(copy)
-        self.assert_refused(run("apply", copy), PLIST)
+        self.assert_refused(run("apply", copy, *self.platform()), PLIST)
         self.assertEqual(snapshot(copy), applied)
 
 
@@ -315,6 +382,27 @@ class Risk(unittest.TestCase):
     def test_every_listed_file_is_in_the_pinned_source(self):
         for name in risk_list():
             self.assertTrue((Path(os.environ["UPSTREAM_DIR"]) / name).is_file(), name)
+
+
+class AndroidApply(Apply):
+    """The same rules for the Android build, which adds its own files and patch."""
+
+    PLATFORM = "android"
+    PATCHED = {**Apply.PATCHED, WAKE: "nomadHubQuietSender ? nomadHubQuietBody : body"}
+
+    def test_the_app_is_ours(self):
+        self.assertEqual(self.apply().returncode, 0)
+        gradle = (self.tree / GRADLE).read_text()
+        self.assertIn('applicationId = "ai.nomadhouse.team"', gradle)
+        self.assertIn('resValue("string", "app_name", "NomadHub")', gradle)
+
+    def test_changed_firebase_or_signing_setting_is_refused(self):
+        path = self.tree / GRADLE
+        original = path.read_text()
+        for name in ["BUZZ_ANDROID_RELEASE_SIGNING", *FIREBASE]:
+            self.assertIn(name, original)
+            path.write_text(original.replace(name, name + "_RENAMED"))
+            self.assert_refused(self.apply(), GRADLE)
 
 
 class Pin(Temp):
@@ -490,17 +578,293 @@ class Settings(unittest.TestCase):
         self.assertIn("https://admin.nomadhouse.ai", (LAYER / "files" / REGISTRY).read_text())
 
     def test_the_quiet_sender_is_a_setting_not_part_of_a_patch(self):
-        self.assertIn(QUIET_KEY, (LAYER / "files" / QUIET).read_text())
-        for patch in layer_list()["patches"]:
+        for name in (QUIET, QUIET_DART):
+            self.assertIn(QUIET_KEY, (LAYER / "files" / name).read_text())
+        for patch in layer_list("android")["patches"]:
             self.assertNotIn(QUIET_KEY, (LAYER / patch).read_text())
+        self.assertIn("'Ответил'", (LAYER / "files" / QUIET_DART).read_text())
+        self.assertIn('"Ответил"', (LAYER / "files" / QUIET).read_text())
+
+    def test_android_is_checked_for_what_we_set(self):
+        self.assertEqual(
+            layer_list("android")["app"]["compiled_in"],
+            ["https://push.nomadhouse.ai", "https://admin.nomadhouse.ai", QUIET_KEY],
+        )
 
     def test_patches_stay_thin(self):
-        for patch in layer_list()["patches"]:
+        for patch in layer_list("android")["patches"]:
             changed = [
                 line for line in (LAYER / patch).read_text().splitlines()
                 if line[:1] in ("+", "-") and line[:3] not in ("+++", "---")
             ]
             self.assertLessEqual(len(changed), 50, patch)
+
+
+class Releasable(Temp):
+    """Android is signed only with all four Firebase values; they are not secret."""
+
+    def layer(self, **values):
+        layer = self.tmp / "mobile"
+        shutil.rmtree(layer, ignore_errors=True)
+        shutil.copytree(LAYER, layer)
+        written = json.loads((layer / "layer.json").read_text())
+        written["android"]["firebase"] = {**dict.fromkeys(FIREBASE, ""), **values}
+        write(layer / "layer.json", json.dumps(written))
+        return layer
+
+    def releasable(self, **values):
+        return run("releasable", "--layer", self.layer(**values))
+
+    def test_our_values_are_placeholders_or_complete(self):
+        filled = any(layer_list("android")["firebase"].values())
+        result = run("releasable")
+        self.assertEqual((result.returncode, result.stdout), (0, "true\n" if filled else "false\n"), result.stderr)
+
+    def test_placeholders_are_not_releasable(self):
+        result = self.releasable()
+        self.assertEqual((result.returncode, result.stdout), (0, "false\n"), result.stderr)
+
+    def test_all_four_make_it_releasable(self):
+        result = self.releasable(**FIREBASE)
+        self.assertEqual((result.returncode, result.stdout), (0, "true\n"), result.stderr)
+
+    def test_some_of_them_are_refused(self):
+        for missing in FIREBASE:
+            result = self.releasable(**{**FIREBASE, missing: ""})
+            self.assertNotEqual(result.returncode, 0, missing)
+            self.assertIn(missing, result.stderr)
+
+    def test_a_value_of_the_wrong_shape_is_refused(self):
+        for name, value in (
+            ("BUZZ_FIREBASE_APP_ID", "1:123456789012:ios:0123456789abcdef"),
+            ("BUZZ_FIREBASE_API_KEY", "TODO"),
+            ("BUZZ_FIREBASE_PROJECT_ID", "Nomad Hub"),
+            ("BUZZ_FIREBASE_SENDER_ID", "999999999999"),  # not the one in the app id
+        ):
+            result = self.releasable(**{**FIREBASE, name: value})
+            self.assertNotEqual(result.returncode, 0, name)
+            self.assertIn("BUZZ_FIREBASE_", result.stderr)
+
+    def test_the_build_is_told_to_leave_signing_to_us(self):
+        result = run("android-env", "--layer", self.layer())
+        self.assertEqual(result.stdout, "BUZZ_ANDROID_RELEASE_SIGNING=external\n", result.stderr)
+        result = run("android-env", "--layer", self.layer(**FIREBASE))
+        lines = result.stdout.splitlines()
+        self.assertEqual(lines[0], "BUZZ_ANDROID_RELEASE_SIGNING=external")
+        self.assertEqual(sorted(lines[1:]), sorted(f"{k}={v}" for k, v in FIREBASE.items()))
+
+
+class Apk(Temp):
+    """The built APK: ours, unsigned, and carrying what the layer set."""
+
+    AAPT2 = (
+        "#!/usr/bin/env python3\nimport sys\n"
+        "print(open(sys.argv[-1] + '.' + sys.argv[2]).read(), end='')\n"
+    )
+
+    def setUp(self):
+        super().setUp()
+        self.aapt2 = self.tmp / "aapt2"
+        write(self.aapt2, self.AAPT2)
+        self.aapt2.chmod(0o755)
+        self.values = layer_list("android")["app"]["compiled_in"]
+        self.version = run("version").stdout.strip()
+        self.plain = self.with_firebase("plain", dict.fromkeys(FIREBASE, ""))
+
+    def with_firebase(self, name, values):
+        """A copy of the layer with these Firebase values, whatever ours are by now."""
+        layer = self.tmp / name / "mobile"
+        shutil.copytree(LAYER, layer)
+        written = json.loads((layer / "layer.json").read_text())
+        written["android"]["firebase"] = values
+        write(layer / "layer.json", json.dumps(written))
+        return layer
+
+    def apk(self, package="ai.nomadhouse.team", label="NomadHub", code="7", sdk="29",
+            abis=("arm64-v8a", "armeabi-v7a"), drop=None, extra=(), resources=b"", block=b"", named=None):
+        path = self.tmp / "app.apk"
+        with zipfile.ZipFile(path, "w") as archive:
+            archive.writestr("AndroidManifest.xml", b"binary")
+            archive.writestr("resources.arsc", resources)
+            for abi in abis:
+                kept = [v for v in self.values if (abi, v) != drop]
+                archive.writestr(f"lib/{abi}/libapp.so", b"\0".join(v.encode() for v in kept))
+            for name in extra:
+                archive.writestr(name, b"x")
+        with path.open("ab") as handle:
+            handle.write(block)
+        write(self.tmp / "app.apk.badging",
+              f"package: name='{package}' versionCode='{code}' versionName='{self.version}'\n"
+              f"minSdkVersion:'{sdk}'\napplication-label:'{label}'\n")
+        write(self.tmp / "app.apk.resources", table(named or {}))
+        return path
+
+    def check(self, apk, layer=None):
+        return run("check-apk", apk, "7", "--aapt2", self.aapt2, "--layer", layer or self.plain)
+
+    def assert_refused(self, apk, word, layer=None):
+        result = self.check(apk, layer)
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn(word, result.stderr)
+
+    def test_expected_apk(self):
+        result = self.check(self.apk())
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_refusals(self):
+        self.assert_refused(self.apk(package="xyz.block.buzz.mobile"), "xyz.block.buzz.mobile")
+        self.assert_refused(self.apk(label="Buzz"), "Buzz")
+        self.assert_refused(self.apk(code="8"), "versionCode")
+        self.assert_refused(self.apk(sdk="21"), "minSdkVersion")
+        self.assert_refused(self.apk(abis=("arm64-v8a",)), "armeabi-v7a")
+        self.assert_refused(self.apk(abis=("arm64-v8a", "armeabi-v7a", "x86_64")), "x86_64")
+
+    def test_a_library_for_another_processor_is_refused(self):
+        for extra in ("lib/x86/libfrom_a_dependency.so", "lib/x86_64/libfrom_a_dependency.so"):
+            self.assert_refused(self.apk(extra=(extra,)), extra.split("/")[1])
+
+    def test_a_setting_missing_from_one_processor_is_refused(self):
+        for value in self.values:
+            self.assert_refused(self.apk(drop=("armeabi-v7a", value)), value)
+
+    def test_a_signed_apk_is_refused(self):
+        self.assert_refused(self.apk(extra=("META-INF/CERT.RSA",)), "signed")
+        self.assert_refused(self.apk(block=b"APK Sig Block 42"), "signed")
+
+    def test_a_releasable_apk_carries_the_firebase_values_by_name(self):
+        layer = self.with_firebase("filled", FIREBASE)
+        named = {resource: FIREBASE[setting] for setting, resource in RESOURCES.items()}
+        result = self.check(self.apk(named=named), layer)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_firebase_values_elsewhere_in_the_file_are_not_enough(self):
+        layer = self.with_firebase("filled", FIREBASE)
+        inside = b"\0".join(value.encode() for value in FIREBASE.values())
+        others = {f"demo_{number}": value for number, value in enumerate(FIREBASE.values())}
+        self.assert_refused(self.apk(resources=inside, named=others), "google_app_id", layer)
+
+    def test_a_wrong_firebase_value_in_any_variant_is_refused(self):
+        layer = self.with_firebase("filled", FIREBASE)
+        named = {resource: FIREBASE[setting] for setting, resource in RESOURCES.items()}
+        for resource in RESOURCES.values():
+            self.assert_refused(self.apk(named={**named, resource: "theirs"}), resource, layer)
+            variant = {**named, resource: (named[resource], "theirs")}
+            self.assert_refused(self.apk(named=variant), resource, layer)
+
+
+def real_android():
+    """aapt2 and the platform jar of an installed Android SDK, or None."""
+    home = Path(os.environ.get("ANDROID_HOME", "/nowhere"))
+    tools = sorted(home.glob("build-tools/*/aapt2"))
+    platforms = sorted(home.glob("platforms/*/android.jar"))
+    return (tools[-1], platforms[-1]) if tools and platforms else None
+
+
+@unittest.skipUnless(real_android(), "no ANDROID_HOME with build-tools and platforms")
+class RealResources(Temp):
+    """An APK linked by real aapt2: what it prints is what the check reads."""
+
+    def apk(self, variants):
+        """`variants`: the resource folders that hold the four Firebase values."""
+        aapt2, platform = real_android()
+        source = self.tmp / "source"
+        shutil.rmtree(source, ignore_errors=True)
+        write(source / "AndroidManifest.xml",
+              '<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="ai.nomadhouse.team">'
+              '<application android:label="@string/app_name"/></manifest>')
+        write(source / "res/values/name.xml", '<resources><string name="app_name">NomadHub</string></resources>')
+        named = "".join(
+            f'<string name="{resource}" translatable="false">{FIREBASE[setting]}</string>'
+            for setting, resource in RESOURCES.items()
+        )
+        for folder in variants:
+            write(source / "res" / folder / "firebase.xml", f"<resources>{named}</resources>")
+        compiled, apk = source / "compiled.zip", source / "app.apk"
+        for command in (
+            ["compile", "--dir", source / "res", "-o", compiled],
+            ["link", "-o", apk, "-I", platform, "--manifest", source / "AndroidManifest.xml",
+             "--min-sdk-version", "29", "--target-sdk-version", "36",
+             "--version-code", "7", "--version-name", run("version").stdout.strip(), compiled],
+        ):
+            subprocess.run([aapt2, *command], check=True, capture_output=True)
+        with zipfile.ZipFile(apk, "a") as archive:
+            for abi in ("arm64-v8a", "armeabi-v7a"):
+                values = layer_list("android")["app"]["compiled_in"]
+                archive.writestr(f"lib/{abi}/libapp.so", b"\0".join(v.encode() for v in values))
+        return apk
+
+    def check(self, variants):
+        layer = Apk.with_firebase(self, "filled", FIREBASE)
+        return run("check-apk", self.apk(variants), "7", "--aapt2", real_android()[0], "--layer", layer)
+
+    def test_values_for_every_android_pass(self):
+        for variants in (("values",), ("values", "values-v35")):
+            result = self.check(variants)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            shutil.rmtree(self.tmp / "filled")
+
+    def test_values_for_newer_android_only_are_refused(self):
+        """The minimum is 29: with the values in values-v35, Android 10 to 14 have none."""
+        result = self.check(("values-v35",))
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn("google_app_id", result.stderr)
+
+
+class GradleList(Temp):
+    """Android dependencies are taken only with the contents written down here."""
+
+    NS = {"g": "https://schema.gradle.org/dependency-verification"}
+    FILE = LAYER / "files" / "android/gradle/verification-metadata.xml"
+
+    def root(self):
+        return ElementTree.fromstring(self.FILE.read_text())
+
+    def test_every_artifact_has_its_sum_and_nothing_is_waved_through(self):
+        root = self.root()
+        config = root.find("g:configuration", self.NS)
+        self.assertEqual(config.findtext("g:verify-metadata", namespaces=self.NS), "true")
+        for bypass in ("g:trusted-artifacts", "g:ignored-keys", "g:trusted-keys"):
+            self.assertIsNone(config.find(bypass, self.NS), bypass)
+        artifacts = root.findall("g:components/g:component/g:artifact", self.NS)
+        self.assertGreater(len(artifacts), 100)
+        for artifact in artifacts:
+            sums = artifact.findall("g:sha256", self.NS)
+            self.assertTrue(sums, artifact.get("name"))
+            for value in sums:
+                self.assertRegex(value.get("value"), r"\A[0-9a-f]{64}\Z")
+
+    def test_plugins_and_metadata_files_are_in_it(self):
+        names = [a.get("name") for a in self.root().iter("{%s}artifact" % self.NS["g"])]
+        self.assertTrue(any(re.fullmatch(r"gradle-[\d.]+\.jar", name) for name in names), "the Android plugin")
+        self.assertTrue(any(name.endswith(".pom") for name in names))
+        self.assertTrue(any(name.endswith(".module") for name in names))
+
+    def test_the_layer_brings_the_list_in_strict_mode(self):
+        spec = layer_list("android")
+        added = [name for name in spec["new"] if name.startswith("android/")]
+        self.assertIn("android/gradle/verification-metadata.xml", added)
+        words = json.dumps(spec["words"])
+        for setting in ("org.gradle.dependency.verification=strict", "distributionSha256Sum="):
+            self.assertIn(setting, words)
+
+    def test_one_changed_sum(self):
+        tree = self.tmp / "tree"
+        write(tree / "android/gradle/verification-metadata.xml", self.FILE.read_text())
+        result = run("tamper", tree)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        before = self.FILE.read_text().splitlines()
+        after = (tree / "android/gradle/verification-metadata.xml").read_text().splitlines()
+        changed = [(a, b) for a, b in zip(before, after) if a != b]
+        self.assertEqual(len(changed), 1)
+        self.assertIn("sha256", changed[0][1])
+        self.assertIn("com.android.tools.build:gradle:", result.stdout)
+
+    def test_the_wrapper_jar_is_checked(self):
+        tree = self.tmp / "tree"
+        write(tree / "android/gradle/wrapper/gradle-wrapper.jar", "not the jar")
+        result = run("check-wrapper", tree)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("gradle-wrapper.jar", result.stderr)
 
 
 class Pictures(unittest.TestCase):
@@ -540,6 +904,30 @@ class Public(Temp):
         self.assertEqual(self.scan(where).returncode, 0)
         write(where / "b.txt", "127.0.0." + "12\n")
         self.assertNotEqual(self.scan(where).returncode, 0)
+
+    def test_one_librarys_four_part_version_is_not_an_address(self):
+        where = self.tmp / "version"
+        version = "4.1.1." + "4"
+        write(where / "list.xml", f'<component group="com.google.android" name="annotations" version="{version}">\n')
+        self.assertEqual(self.scan(where).returncode, 0)
+        write(where / "b.txt", f"ssh {version}\n")
+        self.assertNotEqual(self.scan(where).returncode, 0)
+
+    def test_the_firebase_key_is_allowed_only_in_its_place(self):
+        key = FIREBASE["BUZZ_FIREBASE_API_KEY"]
+        line = f'"BUZZ_FIREBASE_API_KEY": "{key}"\n'
+        where = self.tmp / "ours"
+        write(where / "mobile" / "layer.json", line)
+        self.assertEqual(self.scan(where).returncode, 0, self.scan(where).stderr)
+        for name, text in (
+            ("mobile/other.json", line),
+            ("mobile/layer.json", f'"SOMETHING_ELSE": "{key}"\n'),
+            ("mobile/layer.json", line + "ghp_" + "a" * 36 + "\n"),
+        ):
+            where = self.tmp / "theirs"
+            shutil.rmtree(where, ignore_errors=True)
+            write(where / name, text)
+            self.assertNotEqual(self.scan(where).returncode, 0, name)
 
     def test_planted_leaks_are_refused(self):
         leaks = {
@@ -616,6 +1004,121 @@ def check_attest(case, job, names):
     case.assertNotEqual(made(extra=linked_manifest), 0)
 
 
+def red_dart_tests(platform):
+    """How many of our Dart tests a build gets, each of which fails without the layer."""
+    texts = [(LAYER / "tests.patch").read_text()]
+    texts += [(LAYER / "files" / name).read_text() for name in layer_list(platform)["tests"] if name.endswith(".dart")]
+    return sum(len(re.findall(r"(?:test|testWidgets)\(\s*'nomadhub: ", text)) for text in texts)
+
+
+def jobs_of(path):
+    head, _, body = path.read_text().partition("\njobs:\n")
+    parts = re.split(r"^  ([a-z-]+):\n", body, flags=re.M)
+    return head, dict(zip(parts[1::2], parts[2::2]))
+
+
+class AndroidWorkflow(unittest.TestCase):
+    def setUp(self):
+        self.text = ANDROID_WORKFLOW.read_text()
+        self.head, self.jobs = jobs_of(ANDROID_WORKFLOW)
+
+    def permissions(self, job):
+        block = re.search(r"^    permissions:\n((?:      .*\n)+)", self.jobs[job], re.M)
+        return sorted(line.strip() for line in block.group(1).splitlines())
+
+    def test_rights(self):
+        self.assertIn("\npermissions: {}\n", self.head)
+        self.assertEqual(sorted(self.jobs), ["android-attest", "android-build"])
+        self.assertEqual(self.permissions("android-build"), ["contents: read"])
+        self.assertEqual(self.permissions("android-attest"), ["attestations: write", "id-token: write"])
+
+    def test_a_change_to_the_mac_app_alone_skips_the_heavy_steps(self):
+        job = self.jobs["android-build"]
+        self.assertIn("python3 tools/affected.py phone", job)
+        self.assertIn("fetch-depth: 2", job)
+        steps = re.split(r"^      - ", job.partition("    steps:\n")[2], flags=re.M)[1:]
+        after = [step for step in steps if "checkout@" not in step and "affected.py" not in step]
+        self.assertTrue(after)
+        for step in after:
+            self.assertIn("steps.changes.outputs.build != 'false'", step, step.splitlines()[0])
+        sys.path.insert(0, str(ROOT / "tools"))
+        from affected import affected
+
+        self.assertFalse(affected("mac", [".github/workflows/build-android.yml"]))
+        self.assertTrue(affected("phone", [".github/workflows/build-android.yml"]))
+
+    def test_job_names_are_our_own(self):
+        # Branch protection goes by job name: two workflows must not share one.
+        others = set()
+        for path in ANDROID_WORKFLOW.parent.glob("*.yml"):
+            if path != ANDROID_WORKFLOW:
+                others |= set(jobs_of(path)[1])
+        self.assertFalse(others & set(self.jobs))
+
+    def test_nothing_forbidden(self):
+        for word in ("secrets.", "self-hosted", "pull_request_target", "actions/cache", "BUZZ_", "write-all"):
+            self.assertNotIn(word, self.text)
+        for value in re.findall(r"uses: (.*)", self.text):
+            self.assertRegex(value, r"^actions/[a-z-]+@[0-9a-f]{40} # v\d+\.\d+\.\d+$")
+
+    def test_only_a_releasable_build_of_main_is_attested(self):
+        job = self.jobs["android-attest"]
+        for word in ("actions/checkout", "upstream", "flutter", "layer.py"):
+            self.assertNotIn(word, job)
+        self.assertIn("github.ref == 'refs/heads/main'", job)
+        self.assertIn("github.event_name != 'pull_request'", job)
+        self.assertIn("needs.android-build.outputs.releasable == 'true'", job)
+
+    def test_the_wrapper_and_a_changed_sum_are_tried_before_the_build(self):
+        job = self.jobs["android-build"]
+        order = [
+            "flutter build apk --config-only",
+            'layer.py" check-wrapper',
+            'layer.py" tamper',
+            "Dependency verification failed",
+            "flutter build apk --release",
+        ]
+        places = [job.find(step) for step in order]
+        self.assertNotIn(-1, places)
+        self.assertEqual(places, sorted(places))
+
+    def test_the_changed_sum_is_tried_on_a_copy(self):
+        job = self.jobs["android-build"]
+        self.assertIn('cp -a "$PWD" "$copy"', job)
+        self.assertIn('layer.py" tamper "$copy"', job)
+        self.assertNotIn('layer.py" tamper "$PWD"', job)
+        self.assertIn('cd "$copy/android" && ./gradlew', job)
+
+    def test_the_list_is_the_commits_before_and_after_the_release_build(self):
+        step = self.jobs["android-build"].partition("- name: Build the release APK without signing")[2]
+        step = step.partition("\n      - ")[0]
+        compare = 'git -C "$GITHUB_WORKSPACE" show "$GITHUB_SHA:mobile/files/android/gradle/verification-metadata.xml"'
+        self.assertIn(compare, step)
+        lines = [line.strip() for line in step.splitlines()]
+        build = next(i for i, line in enumerate(lines) if line.startswith("flutter build apk --release"))
+        self.assertIn("same_list", lines[:build])
+        self.assertIn("same_list", lines[build:])
+
+    def test_attest_stops_on_any_ref_but_main_and_counts_the_sums_itself(self):
+        check_attest(self, self.jobs["android-attest"], ["NomadHub.apk"])
+
+    def test_our_tests_fail_before_the_layer_and_pass_after_it(self):
+        job = self.jobs["android-build"]
+        order = [
+            'apply-tests "$RUNNER_TEMP/upstream" --platform android',
+            "Our tests fail on upstream's code",
+            'layer.py apply "$RUNNER_TEMP/upstream" --platform android',
+            "Tests of the patched code",
+            "flutter build apk --release",
+            "layer.py check-apk",
+        ]
+        places = [job.find(step) for step in order]
+        self.assertNotIn(-1, places)
+        self.assertEqual(places, sorted(places))
+        self.assertEqual(red_dart_tests("android"), 5)
+        self.assertIn("+0 -5: Some tests failed", job)
+
+
 class Workflow(unittest.TestCase):
     def setUp(self):
         self.text = WORKFLOW.read_text()
@@ -659,9 +1162,7 @@ class Workflow(unittest.TestCase):
         self.assertNotIn(-1, places)
         self.assertEqual(places, sorted(places))
         # Every test of ours that the app's test runner sees has to fail without the layer.
-        texts = [(LAYER / name).read_text() for name in ["tests.patch"]]
-        texts += [path.read_text() for path in (LAYER / "files/test").rglob("*.dart")]
-        count = sum(len(re.findall(r"(?:test|testWidgets)\('nomadhub: ", text)) for text in texts)
+        count = red_dart_tests(None)
         self.assertEqual(count, 4)
         self.assertIn(f"+0 -{count}: Some tests failed", job)
         self.assertIn("testTheQuietSenderShowsNoText]' failed", job)

@@ -69,12 +69,15 @@ jobs:
             test/nomadhub test/features/channels/message_edit_sheet_test.dart > "$RUNNER_TEMP/red.log" 2>&1; then
             echo "::error::passed without the layer"; exit 1
           fi
-          grep -F "+0 -4: Some tests failed" "$RUNNER_TEMP/red.log" || { tail -n 80 "$RUNNER_TEMP/red.log"; exit 1; }
+          grep -F "+0 -13: Some tests failed" "$RUNNER_TEMP/red.log" || { tail -n 80 "$RUNNER_TEMP/red.log"; exit 1; }
           grep -F "[E]" "$RUNNER_TEMP/red.log"
-          if swift test --package-path ios/BuzzPushKit --filter NomadHubQuietSenderTests > "$RUNNER_TEMP/red-swift.log" 2>&1; then
+          if swift test --package-path ios/BuzzPushKit \
+            --filter 'NomadHubQuietSenderTests|NomadHubAvatarOriginTests' > "$RUNNER_TEMP/red-swift.log" 2>&1; then
             echo "::error::passed without the layer"; exit 1
           fi
           grep -F "testTheQuietSenderShowsNoText]' failed" "$RUNNER_TEMP/red-swift.log" \
+            || { tail -n 80 "$RUNNER_TEMP/red-swift.log"; exit 1; }
+          grep -F "testOutsideAvatarStartsNoDownload]' failed" "$RUNNER_TEMP/red-swift.log" \
             || { tail -n 80 "$RUNNER_TEMP/red-swift.log"; exit 1; }
       - name: Apply the rest of the layer
         if: steps.changes.outputs.build != 'false'
@@ -83,12 +86,34 @@ jobs:
         if: steps.changes.outputs.build != 'false'
         working-directory: ${{ runner.temp }}/upstream
         run: |
-          # Both run whatever happens, so one build names every failing test.
           status=0
-          flutter test --no-pub --reporter expanded test/nomadhub test/features/channels/message_edit_sheet_test.dart || status=1
+          flutter test --no-pub --reporter expanded test/nomadhub || status=1
+          flutter test --no-pub --reporter expanded --plain-name 'nomadhub:' \
+            test/features/channels/message_edit_sheet_test.dart || status=1
           swift test --package-path ios/BuzzPushKit \
-            --filter 'NomadHubQuietSenderTests|BuzzPushNotificationResolverTests|BuzzPushConversationResolverTests' || status=1
+            --filter 'NomadHubQuietSenderTests|NomadHubAvatarOriginTests|BuzzNotificationAvatarLoaderTests|BuzzNotificationDownloadTests|BuzzPushNotificationResolverTests|BuzzPushConversationResolverTests' || status=1
           exit "$status"
+      - name: Upstream Flutter tests
+        if: steps.changes.outputs.build != 'false'
+        working-directory: ${{ runner.temp }}/upstream
+        run: >-
+          flutter test --no-pub --reporter expanded
+          --dart-define=NOMADHUB_UPSTREAM_TESTS=true --name '^(?!.*nomadhub:)'
+          test/features/channels/message_edit_sheet_test.dart
+          test/features/channels/message_content_test.dart
+          test/features/channels/message_content_stability_test.dart
+          test/features/channels/message_attachment_rendering_test.dart
+          test/features/channels/reaction_row_test.dart
+          test/features/channels/agent_activity/transcript_item_widget_test.dart
+          test/features/channels/native_video_files_test.dart
+          test/features/channels/voice_note_recording_test.dart
+          test/shared/relay/media_image_test.dart
+          test/shared/relay/media_disk_cache_test.dart
+          test/shared/widgets/avatar_image_test.dart
+          test/shared/widgets/native_avatar_image_test.dart
+          test/shared/widgets/ios_media_carousel_test.dart
+          test/shared/widgets/preset_clip_cache_test.dart
+          test/shared/community/community_icon_provider_test.dart
       - name: Build without signing
         if: steps.changes.outputs.build != 'false'
         working-directory: ${{ runner.temp }}/upstream

@@ -357,14 +357,14 @@ index f537e04..710ac9d 100644
 +});
 diff --git a/src/features/messages/outside-media.test.tsx b/src/features/messages/outside-media.test.tsx
 new file mode 100644
-index 0000000..1c9eba5
+index 0000000..78bd387
 --- /dev/null
 +++ b/src/features/messages/outside-media.test.tsx
-@@ -0,0 +1,67 @@
+@@ -0,0 +1,81 @@
 +// @vitest-environment jsdom
 +import "@testing-library/jest-dom/vitest";
 +import { cleanup, render } from "@testing-library/react";
-+import { afterEach, expect, it, vi } from "vitest";
++import { afterEach, beforeEach, expect, it, vi } from "vitest";
 +import type { ChannelMessage } from "../relay/contracts";
 +import { MessageRow } from "./MessageRow";
 +
@@ -374,7 +374,21 @@ index 0000000..1c9eba5
 +  invoke: vi.fn(async () => null),
 +}));
 +
-+afterEach(cleanup);
++// The masonry that lays several pictures out gets a real size: in one jsdom measures as 0×0, no photo mounts.
++beforeEach(() => {
++  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(
++    function (this: HTMLElement) {
++      return this.matches("[data-photo-masonry]")
++        ? new DOMRect(0, 0, 600, 240)
++        : new DOMRect();
++    },
++  );
++});
++
++afterEach(() => {
++  cleanup();
++  vi.restoreAllMocks();
++});
 +
 +const relay = `https://relay.test/media/${"a".repeat(64)}.png`;
 +const long = `https://tracker.example/pixel.png?note=${"x".repeat(200)}end`;

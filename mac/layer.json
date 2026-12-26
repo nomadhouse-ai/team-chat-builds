@@ -1,5 +1,5 @@
 {
-  "release": 2,
+  "release": 3,
   "app": {
     "name": "NomadHub",
     "identifier": "ai.nomadhouse.team.mac",
@@ -36,7 +36,8 @@
   ],
   "new": [
     "src/bundled/nomad-dashboard/plugin.d.ts",
-    "src/bundled/nomad-dashboard/plugin.js"
+    "src/bundled/nomad-dashboard/plugin.js",
+    "src/features/messages/outside-media.tsx"
   ],
   "build_env": {
     "BUZZ_BUILD_RELAY_POLICY": "{\"pinned\":\"team.nomadhouse.ai\",\"allowlist\":[]}",

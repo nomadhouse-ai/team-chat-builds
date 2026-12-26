@@ -355,3 +355,76 @@ index f537e04..710ac9d 100644
 +      renderHook(() => useMediaElementSource(local)).result.current,
 +    ).toEqual(unavailable);
 +});
+diff --git a/src/features/messages/outside-media.test.tsx b/src/features/messages/outside-media.test.tsx
+new file mode 100644
+index 0000000..1c9eba5
+--- /dev/null
++++ b/src/features/messages/outside-media.test.tsx
+@@ -0,0 +1,67 @@
++// @vitest-environment jsdom
++import "@testing-library/jest-dom/vitest";
++import { cleanup, render } from "@testing-library/react";
++import { afterEach, expect, it, vi } from "vitest";
++import type { ChannelMessage } from "../relay/contracts";
++import { MessageRow } from "./MessageRow";
++
++// No media listener: `media_stream_base` reports none.
++vi.mock("@tauri-apps/api/core", async (original) => ({
++  ...(await original<object>()),
++  invoke: vi.fn(async () => null),
++}));
++
++afterEach(cleanup);
++
++const relay = `https://relay.test/media/${"a".repeat(64)}.png`;
++const long = `https://tracker.example/pixel.png?note=${"x".repeat(200)}end`;
++const local = "https://127.0.0.1:8765/a.mp4";
++
++const row: ChannelMessage = {
++  id: "root",
++  channelId: "channel",
++  authorId: "author",
++  content: "Root",
++  createdAt: 1,
++  mentions: [],
++  participants: [],
++  attachments: [
++    { kind: "image", url: long },
++    { kind: "video", url: local },
++    { kind: "image", url: relay },
++    { kind: "image", url: "https://avatars.githubusercontent.com/u/1" },
++  ],
++  reactions: [],
++  replyCount: 0,
++};
++
++it("nomadhub: a picture or video from elsewhere is its address, not a load", () => {
++  const view = render(
++    <MessageRow
++      row={row}
++      profile={undefined}
++      // As the app maps them: the relay's media to its own address, the rest to themselves.
++      media={(url) =>
++        url.startsWith("https://relay.test/media/")
++          ? `buzz-media://localhost/${encodeURIComponent(url)}`
++          : url
++      }
++      onOpenLink={() => false}
++      onOpenMediaReview={() => {}}
++      day={false}
++      retry={undefined}
++    />,
++  ).container;
++  const link = view.querySelector(`a[href="${long}"]`);
++  expect(link).toHaveAttribute("target", "_blank");
++  expect(link?.textContent).toMatch(
++    /^https:\/\/tracker\.example\/pixel\.png\?note=x+…x+end$/,
++  );
++  expect(link?.textContent?.length).toBeLessThan(90);
++  expect(view.querySelector(`a[href="${local}"]`)?.textContent).toBe(local);
++  expect(view.querySelector("video")).toBeNull();
++  for (const element of view.querySelectorAll("img, source"))
++    expect(element.getAttribute("src") ?? "").not.toContain("tracker.example");
++  // The relay's own picture and one from a listed host stay pictures.
++  expect(view.querySelectorAll('a[aria-label*="image"]')).toHaveLength(2);
++});

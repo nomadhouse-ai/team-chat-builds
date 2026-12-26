@@ -225,7 +225,8 @@ def apply(tree, layer, tests_only=False, platform=None):
             problems.append(f"{name}: no such file upstream")
     for name in spec["new"]:
         path = target(name)
-        if path is not None and (path.exists() or not path.parent.is_dir()):
+        # One folder of ours may be new (android/locks), so it is the folder above that must exist.
+        if path is not None and (path.exists() or not path.parent.parent.is_dir()):
             problems.append(f"{name}: upstream has this file now, or lost its folder")
     for folder in spec["folders"]:
         path = target(folder)
@@ -350,6 +351,58 @@ def android_env(layer):
     return "".join(f"{key}={value}\n" for key, value in settings.items())
 
 
+# The resource each Firebase setting ends up in (android/app/build.gradle.kts).
+FIREBASE_RESOURCES = {
+    "BUZZ_FIREBASE_APP_ID": "google_app_id",
+    "BUZZ_FIREBASE_API_KEY": "google_api_key",
+    "BUZZ_FIREBASE_PROJECT_ID": "project_id",
+    "BUZZ_FIREBASE_SENDER_ID": "gcm_defaultSenderId",
+}
+VERIFICATION = "android/gradle/verification-metadata.xml"
+WRAPPER = "android/gradle/wrapper/gradle-wrapper.jar"
+
+
+def string_values(table, name):
+    """Every variant's value of one string resource, from `aapt2 dump resources`."""
+    values, inside = [], False
+    for line in table.splitlines():
+        if line.lstrip().startswith(("resource ", "type ")):
+            inside = line.split()[-1] == f"string/{name}"
+        elif inside and (found := re.fullmatch(r'\s+\([^)]*\) "(.*)"', line)):
+            values.append(found[1])
+        elif inside:
+            values.append(None)  # Not a plain string: whatever it is, it is not ours.
+    return values
+
+
+def tamper(tree):
+    """Change one sum in the list, to see the build refuse it."""
+    path = tree / VERIFICATION
+    text = path.read_text()
+    found = re.search(
+        r'<component group="com\.android\.tools\.build" name="gradle" version="([^"]+)">\s*'
+        r'(?:<artifact [^>]*>\s*(?:<sha256 [^>]*/>\s*)+</artifact>\s*)*?'
+        r'<artifact name="gradle-\1\.jar">\s*<sha256 value="([0-9a-f]{64})"',
+        text,
+    )
+    if not found:
+        raise Refused(f"{VERIFICATION}: no sum for the Android Gradle plugin")
+    start, end = found.span(2)
+    wrong = "0" * 64 if found[2] != "0" * 64 else "1" * 64
+    path.write_text(text[:start] + wrong + text[end:])
+    print(f"sum changed: com.android.tools.build:gradle:{found[1]}")
+
+
+def check_wrapper(tree, layer):
+    """The wrapper's jar is put there by Flutter and runs before any verification."""
+    want = load_layer(layer, "android")["wrapper_sha256"]
+    path = tree / WRAPPER
+    found = hashlib.sha256(path.read_bytes()).hexdigest() if path.is_file() else "nothing"
+    if found != want:
+        raise Refused(f"{WRAPPER}: sum is {found}, expected {want}")
+    print("wrapper jar: as expected")
+
+
 def find_aapt2():
     home = Path(os.environ.get("ANDROID_HOME", ""))
     found = sorted(home.glob("build-tools/*/aapt2"), key=lambda p: [int(n) for n in re.findall(r"\d+", p.parent.name)])
@@ -361,10 +414,13 @@ def find_aapt2():
 def check_apk(apk, build_number, pin, layer, aapt2):
     """After the build: the APK is ours, unsigned, and carries what the layer set."""
     want = load_layer(layer, "android")["app"]
-    result = subprocess.run([str(aapt2), "dump", "badging", str(apk)], capture_output=True, text=True)
-    if result.returncode:
-        raise Refused(f"{apk.name}: aapt2 cannot read it: {result.stderr.strip()}")
-    badging = result.stdout
+    def dump(what):
+        result = subprocess.run([str(aapt2), "dump", what, str(apk)], capture_output=True, text=True)
+        if result.returncode:
+            raise Refused(f"{apk.name}: aapt2 cannot read it: {result.stderr.strip()}")
+        return result.stdout
+
+    badging = dump("badging")
 
     def value(pattern):
         found = re.search(pattern, badging, re.M)
@@ -383,8 +439,7 @@ def check_apk(apk, build_number, pin, layer, aapt2):
 
     with zipfile.ZipFile(apk) as archive:
         names = archive.namelist()
-        # The processors our code is built for; a dependency may ship folders of its own.
-        abis = sorted({n.split("/")[1] for n in names if re.fullmatch(r"lib/[^/]+/libapp\.so", n)})
+        abis = sorted({n.split("/")[1] for n in names if n.startswith("lib/") and n.count("/") >= 2})
         if abis != sorted(want["abis"]):
             problems.append(f"{apk.name}: processors are {abis}, expected {sorted(want['abis'])}")
         # Signing is ours and happens elsewhere: neither scheme may be present already.
@@ -395,8 +450,12 @@ def check_apk(apk, build_number, pin, layer, aapt2):
             program = f"lib/{abi}/libapp.so"
             code = archive.read(program) if program in names else b""
             problems += [f"{apk.name}/{program}: {v} is not compiled in" for v in want["compiled_in"] if v.encode() not in code]
-        table = archive.read("resources.arsc") if "resources.arsc" in names else b""
-        problems += [f"{apk.name}: {name} is not in its resources" for name, v in firebase(layer).items() if v.encode() not in table]
+    if values := firebase(layer):
+        table = dump("resources")
+        for setting, resource in FIREBASE_RESOURCES.items():
+            found = string_values(table, resource)
+            if not found or set(found) != {values[setting]}:
+                problems.append(f"{apk.name}: resource {resource} is {found}, expected {values[setting]!r}")
     if problems:
         raise Refused("\n".join(problems))
     print(f"apk: {want['identifier']} {version(pin)} ({build_number}), {', '.join(abis)}")
@@ -412,6 +471,8 @@ def main():
         "dart-defines": [],
         "releasable": [],
         "android-env": [],
+        "tamper": ["tree"],
+        "check-wrapper": ["tree"],
         "apply-tests": ["tree"],
         "apply": ["tree"],
         "check-locks": ["tree"],
@@ -442,6 +503,10 @@ def main():
             apply(Path(args.tree), Path(args.layer), tests_only=tests_only, platform=args.platform)
         elif args.command == "releasable":
             print("true" if firebase(Path(args.layer)) else "false")
+        elif args.command == "tamper":
+            tamper(Path(args.tree))
+        elif args.command == "check-wrapper":
+            check_wrapper(Path(args.tree), Path(args.layer))
         elif args.command == "android-env":
             print(android_env(Path(args.layer)), end="")
         elif args.command == "check-apk":

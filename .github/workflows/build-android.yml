@@ -72,6 +72,20 @@ jobs:
         run: >-
           flutter test --no-pub --reporter expanded
           test/nomadhub test/features/channels/message_edit_sheet_test.dart test/shared/push
+      - name: Gradle's wrapper is the expected one, and a changed sum stops Gradle
+        if: steps.changes.outputs.build != 'false'
+        working-directory: ${{ runner.temp }}/upstream
+        run: |
+          flutter build apk --config-only --release --no-pub
+          python3 "$GITHUB_WORKSPACE/tools/layer.py" check-wrapper "$PWD"
+          list=android/gradle/verification-metadata.xml
+          cp "$list" "$RUNNER_TEMP/list.xml"
+          python3 "$GITHUB_WORKSPACE/tools/layer.py" tamper "$PWD"
+          if (cd android && ./gradlew --no-daemon help) > "$RUNNER_TEMP/tamper.log" 2>&1; then
+            echo "::error::Gradle accepted a changed sum"; exit 1
+          fi
+          grep -F "Dependency verification failed" "$RUNNER_TEMP/tamper.log" || { tail -n 60 "$RUNNER_TEMP/tamper.log"; exit 1; }
+          cp "$RUNNER_TEMP/list.xml" "$list"
       - name: Build the release APK without signing
         if: steps.changes.outputs.build != 'false'
         working-directory: ${{ runner.temp }}/upstream
@@ -108,16 +122,22 @@ jobs:
       id-token: write
       attestations: write
     steps:
+      - name: Only main, to the letter
+        # The expression above compares without case; the shell does not.
+        run: |
+          [ "$GITHUB_REF" = "refs/heads/main" ] || { echo "::error::not main: $GITHUB_REF"; exit 1; }
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: nomadhub-apk
           path: dist
-      - name: Check the files
+      - name: Count the sum here and require exactly that manifest
         working-directory: dist
         run: |
           test "$(find . -mindepth 1 | LC_ALL=C sort | tr '\n' ' ')" = "./NomadHub.apk ./SHA256SUMS "
-          sha256sum --strict -c SHA256SUMS
-          { echo '```'; cat SHA256SUMS; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          test -f NomadHub.apk && test ! -L NomadHub.apk
+          sum=$(sha256sum NomadHub.apk | cut -d' ' -f1)
+          printf '%s  NomadHub.apk\n' "$sum" | cmp - SHA256SUMS
+          printf '```\n%s  NomadHub.apk\n```\n' "$sum" >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: dist/NomadHub.apk

@@ -500,7 +500,10 @@ def main():
         elif args.command == "product":
             print(load_layer(Path(args.layer))["product"]["name"])
         elif args.command == "dart-defines":
-            print(json.dumps(load_layer(Path(args.layer))["dart_defines"]))
+            defines = load_layer(Path(args.layer))["dart_defines"]
+            if "NOMADHUB_UPSTREAM_TESTS" in defines:
+                raise Refused("NOMADHUB_UPSTREAM_TESTS is reserved for upstream tests")
+            print(json.dumps(defines))
         elif args.command in ("apply", "apply-tests"):
             tests_only = args.command == "apply-tests"
             apply(Path(args.tree), Path(args.layer), tests_only=tests_only, platform=args.platform)

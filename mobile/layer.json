@@ -18,12 +18,15 @@
 
   "patches": [
     "tests.patch",
-    "nomadhub.patch"
+    "nomadhub.patch",
+    "media-origins.patch"
   ],
 
   "tests": [
     "ios/BuzzPushKit/Tests/BuzzPushKitTests/NomadHubQuietSenderTests.swift",
-    "test/nomadhub/dashboard_test.dart"
+    "ios/BuzzPushKit/Tests/BuzzPushKitTests/NomadHubAvatarOriginTests.swift",
+    "test/nomadhub/dashboard_test.dart",
+    "test/nomadhub/media_origin_test.dart"
   ],
 
   "settings": [

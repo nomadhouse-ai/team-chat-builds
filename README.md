@@ -139,6 +139,24 @@ gh workflow run trial-mac.yml -f dmg_url=ADDRESS -f dmg_sha256=SHA256
 The address is masked in the log. The report (`report.json`) lists what was checked, what macOS asked, and the
 steps a person still has to do.
 
+## What the Mac app talks to
+
+`net-mac` records every host NomadHub for Mac reaches on a throwaway machine: start, sign-in with a throwaway
+key, five minutes, a channel with our picture, a ready avatar and a GitHub link, a channel with an outside link
+and picture, messages that name a local port (nothing may arrive there), the settings pages, the dashboard
+entry, quitting. Upstream's own
+server (the release ours runs) stands on the same machine as `team.nomadhouse.ai`; everything else is the real
+network. It fails on a host of the app that is not in `mac/hosts.txt`, and when a step could not be driven.
+Start it by hand (required for nothing):
+
+```sh
+gh workflow run net-mac.yml            # or -f run_id=BUILD_MAC_RUN
+```
+
+`tools/mac_net.py` takes every packet of the machine with the process it belongs to (tcpdump), and keeps
+names and ports only. It does not see the name inside QUIC (taken from the DNS answer), nor hosts that only a
+real account, a real message or a click on a page would reach.
+
 ## Which pull requests build what
 
 A pull request that touches only the phone's files leaves the Mac jobs' heavy steps out, and the other way

@@ -20,8 +20,9 @@ ONLY = {
         ".github/workflows/build-android.yml",
     ),
     "mac": (
-        "mac/", "tools/mac.py", "tools/mac_run.py", "tools/mac_ui.js", "test/mac.test",
+        "mac/", "tools/mac.py", "tools/mac_run.py", "tools/mac_ui.js", "tools/mac_net.py", "test/mac.test",
         "test/mac-skipped-page-tests.txt", ".github/workflows/build-mac.yml", ".github/workflows/trial-mac.yml",
+        ".github/workflows/net-mac.yml",
     ),
 }
 

@@ -84,22 +84,49 @@ steps a person still has to do.
 
 A pull request that touches only the phone's files leaves the Mac jobs' heavy steps out, and the other way
 round; the checks still report green (`tools/affected.py`). Shared and new files build both. A push to `main`
-always builds both, because signing takes the archive of the last green run there.
+and a run started by hand always build both, because signing takes the archive of the last green run on `main`.
 
 ## Watching upstream
 
-`watch` runs hourly on Linux and runs no upstream code (`tools/watch.py`):
+The watch is a script a schedule runs every hour on one Mac (`tools/watch.py`). No job of this repository may
+write to it. The script runs no upstream code, never merges and cannot sign.
 
-- Mac: a new stable tag `vX.Y.Z` whose release has the disk image. Phone: a new App Store version, taken at
-  the last `rc` of it made before it came out.
-- For each it opens a pull request labelled `upstream` with the pin moved, a report a script counted
-  (`tools/risk.py`: keys, sign-in, updates, rights, dependencies, build scripts, `relayed-from`, new outside
-  addresses, our patched and listed files), the code difference as a run artifact, and starts both builds.
-  Runs started this way are not the pull request's checks, so a last job of each build, which runs no upstream
-  code, leaves commit statuses with the names of the required checks.
-- A red run is the alarm: a source did not answer, a pinned tag moved, a security advisory appeared, or a
-  pull request could not be opened. Silence from GitHub or the App Store is never read as "nothing new".
-- It never merges and cannot sign. To leave a version or an advisory out, add a line with the reason to
-  `skip.txt`.
+It works in a checkout of its own, which it moves to `origin/main` at the start of every run. Make it once,
+in an empty folder, with the noreply identity its commits carry:
 
-Opening the pull request needs the repository setting "Allow GitHub Actions to create and approve pull requests".
+```sh
+git clone -c watch.own=true -c user.name=NAME -c user.email=NOREPLY https://github.com/nomadhouse-ai/team-chat-builds repo
+```
+
+It uses the `gh` and git sign-in of that Mac, and keeps what it remembers next to the checkout.
+
+| Command | What it does |
+|---|---|
+| `python3 repo/tools/watch.py look` | Reads only. Exit 0 wakes somebody: a version to propose, or an alarm. Any other code is quiet |
+| `python3 repo/tools/watch.py propose mac` (or `phone`) | Looks again, moves the pin on a branch, opens the pull request. Safe to run again |
+
+`look`, within 60 seconds:
+
+- Mac: the highest stable tag `vX.Y.Z` above ours whose release, asked for by that tag, has the disk image.
+  A tag without it for more than 24 hours is an alarm.
+- Phone: a new App Store version, taken at the last `rc` of it made before it came out.
+- Every published security advisory of `block/buzz-app`, `block/buzz-mobile` and `block/buzz` that is not in
+  `skip.txt` is news and makes a proposal urgent.
+- Both pinned tags are checked first; a moved one stops both platforms.
+- A version is handled when an open pull request to `main` from this repository, on the branch
+  `upstream/<platform>-<tag>`, pins that tag and commit. A branch without one is finished or replaced by
+  `propose` if it holds only the watch's own commit; anything else, or a pull request closed without a line in
+  `skip.txt`, is an alarm.
+- A source that does not answer, or answers in another shape, is tried three times and is an alarm when the
+  next look gets nothing either. The same news wakes at most once in 6 hours, and a gap of more than 3 hours
+  without a complete look is said at the next run. An error or the script's own time limit is an alarm too.
+
+The pull request carries the label `upstream`, what a script counted (`tools/risk.py`: keys, sign-in, updates,
+rights, dependencies, build scripts, Xcode project files, attributes, links, file modes, binary files,
+`relayed-from`, new outside addresses, network calls without an address, files the script does not know, our
+patched and listed files) and upstream's release notes as data. The full report and the code difference stay
+next to the checkout. It starts the ordinary checks. A person reads it, merges it and starts the signing; to
+leave a version or an advisory out, add a line with the reason to `skip.txt`.
+
+Where the usual address of github.com is slow, `WATCH_GIT_RESOLVE=github.com:443:ADDRESS` in the schedule's
+environment sends git there.

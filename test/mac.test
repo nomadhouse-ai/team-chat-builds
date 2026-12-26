@@ -343,11 +343,16 @@ class Settings(Temp):
         self.assertEqual(result.returncode, 0, result.stderr)
         return dict(line.split("=", 1) for line in result.stdout.splitlines())
 
-    def config(self):
+    def tree(self, csp=None):
         tree = self.tmp / "upstream"
         window = {"title": "Buzz", "width": 1200, "visible": False}
         write(tree / "src-tauri/tauri.macos.conf.json", json.dumps({"app": {"windows": [window]}}))
-        result = run("config", tree)
+        csp = csp or layer_list()["csp"]["upstream"]
+        write(tree / "src-tauri/tauri.conf.json", json.dumps({"app": {"security": {"csp": csp}}}))
+        return tree
+
+    def config(self):
+        result = run("config", self.tree())
         self.assertEqual(result.returncode, 0, result.stderr)
         return json.loads(result.stdout)
 
@@ -370,6 +375,31 @@ class Settings(Temp):
         self.assertEqual(config["version"], our_version())
         # A window list replaces upstream's whole, so theirs is kept except the title.
         self.assertEqual(config["app"]["windows"], [{"title": "NomadHub", "width": 1200, "visible": False}])
+
+    def test_a_message_cannot_make_the_app_fetch_a_picture_from_a_host_its_author_chose(self):
+        ours = dict(part.split(" ", 1) for part in self.config()["app"]["security"]["csp"].split("; "))
+        theirs = dict(part.split(" ", 1) for part in layer_list()["csp"]["upstream"].split("; "))
+        # Every host by its whole name: no scheme that stands for any host, and no star.
+        self.assertEqual(sorted(ours["img-src"].split()), sorted([
+            "'self'", "data:", "blob:", "buzz-media:", "http://buzz-media.localhost",
+            "https://dwwgwmfqqjotj.cloudfront.net", "https://d2z0pbxrxbsiz5.cloudfront.net",
+            "https://avatars.githubusercontent.com", "https://user-images.githubusercontent.com",
+            "https://private-user-images.githubusercontent.com", "https://raw.githubusercontent.com",
+        ]))
+        for source in ours["img-src"].split():
+            self.assertNotIn("*", source)
+            self.assertNotIn(source, ("https:", "http:"))
+        self.assertEqual({k: v for k, v in ours.items() if k != "img-src"},
+                         {k: v for k, v in theirs.items() if k != "img-src"})
+
+    def test_a_changed_upstream_policy_stops_the_build(self):
+        upstream = layer_list()["csp"]["upstream"]
+        for changed in (upstream.replace("img-src 'self'", "img-src * 'self'"), upstream + "; font-src https:",
+                        upstream.replace("wss: ", "wss: https: ")):
+            self.assertNotEqual(changed, upstream)
+            result = run("config", self.tree(changed))
+            self.assertNotEqual(result.returncode, 0, changed)
+            self.assertIn("content policy", result.stderr)
 
     def test_updates_are_ours_and_carry_a_signed_version(self):
         config = self.config()
@@ -481,7 +511,8 @@ class App(Temp):
         shutil.rmtree(app, ignore_errors=True)
         env = dict(line.split("=", 1) for line in run("env").stdout.splitlines())
         if strings is None:
-            strings = [env["BUZZ_UPDATER_ENDPOINT"], env["BUZZ_UPDATER_PUBLIC_KEY"], "team.nomadhouse.ai"]
+            strings = [env["BUZZ_UPDATER_ENDPOINT"], env["BUZZ_UPDATER_PUBLIC_KEY"], "team.nomadhouse.ai",
+                       self.pictures()]
         info = {
             "CFBundleIdentifier": identifier, "CFBundleName": name, "CFBundleExecutable": "Buzz",
             "CFBundleShortVersionString": version, "CFBundleVersion": version,
@@ -493,6 +524,9 @@ class App(Temp):
             write(app / "Contents/Resources/bin" / tool, macho(arm64=arm64))
         write(self.tmp / "dist/assets/index.js", pages or '"nomadhouse.dashboard"')
         return app
+
+    def pictures(self):
+        return "img-src " + " ".join(layer_list()["csp"]["img-src"])
 
     def check(self, app):
         return run("check-app", app, self.tmp / "dist")
@@ -512,6 +546,7 @@ class App(Temp):
             {"strings": [key, "team.nomadhouse.ai"]},
             {"strings": [endpoint, "team.nomadhouse.ai"]},
             {"strings": [endpoint, key]},
+            {"strings": [endpoint, key, "team.nomadhouse.ai"]},
             {"strings": [endpoint, key, "team.nomadhouse.ai", theirs]},
             {"arm64": False},
             {"tools": ("buzz", "goose-acp")},

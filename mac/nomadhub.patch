@@ -118,3 +118,28 @@ index 0e559a8..b82a6fe 100644
            ...followUpMessage(session, saved),
          };
        });
+diff --git a/crates/plugin-manager/src/lib.rs b/crates/plugin-manager/src/lib.rs
+index 68083c3..513e3bd 100644
+--- a/crates/plugin-manager/src/lib.rs
++++ b/crates/plugin-manager/src/lib.rs
+@@ -970,7 +970,6 @@ fn enabled_by_default(id: &str) -> bool {
+             | "buzz.relay-staff"
+             | "buzz.typesafe"
+             | "buzz.plugin-development"
+-            | "buzz.web-previews"
+     ) || org_plugins()
+         .iter()
+         .any(|plugin| plugin.manifest.id == id && plugin.enabled_by_default)
+diff --git a/src/bundled/index.ts b/src/bundled/index.ts
+index ad7cd64..ec334c9 100644
+--- a/src/bundled/index.ts
++++ b/src/bundled/index.ts
+@@ -180,7 +180,7 @@ export const bundledPlugins: readonly BundledPlugin[] = [
+   {
+     manifest: { ...linkPreviewsManifest, apiVersion: 1 },
+     module: linkPreviews,
+-    enabledByDefault: true,
++    enabledByDefault: false,
+   },
+   {
+     manifest: { ...channelsManifest, apiVersion: 1 },

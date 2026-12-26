@@ -30,6 +30,12 @@ def layer_list():
     return json.loads((LAYER / "layer.json").read_text())
 
 
+def our_version():
+    """X.Y.(Z*100+release), from the pin and our release count: both move without these tests changing."""
+    major, minor, patch = json.loads((LAYER / "upstream.json").read_text())["tag"][1:].split(".")
+    return f"{major}.{minor}.{int(patch) * 100 + layer_list()['release']}"
+
+
 def run(*args):
     return subprocess.run(
         [sys.executable, str(TOOL), *map(str, args)], capture_output=True, text=True
@@ -271,6 +277,39 @@ class Affected(unittest.TestCase):
         )
         self.assertEqual(result.stdout, "true\n", result.stderr)
 
+    def test_a_run_by_hand_always_builds_and_names_are_read_whole(self):
+        tree = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tree)
+        env = dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_SYSTEM=os.devnull)
+
+        def git(*args):
+            subprocess.run(["git", "-C", str(tree), "-c", "user.name=t", "-c", "user.email=t", *args],
+                           check=True, capture_output=True, env=env)
+
+        def commit(*names):
+            for name in names:
+                (tree / name).parent.mkdir(exist_ok=True)
+                (tree / name).write_text(name)
+            git("add", "-A")
+            git("commit", "-qm", "c")
+
+        def ask(platform, event, ref="refs/heads/upstream/mac-v9.9.9"):
+            result = subprocess.run(
+                [sys.executable, str(ROOT / "tools/affected.py"), platform], cwd=tree, capture_output=True,
+                text=True, env=dict(env, GITHUB_EVENT_NAME=event, GITHUB_REF=ref),
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return result.stdout.strip()
+
+        git("init", "-q", "-b", "main")
+        commit("start")
+        commit("mac/upstream.json")
+        self.assertEqual((ask("mac", "pull_request"), ask("phone", "pull_request")), ("true", "false"))
+        self.assertEqual(ask("phone", "workflow_dispatch"), "true")
+        # One file whose name is two allowed names with a space between them is neither of them.
+        commit("README.md LICENSE")
+        self.assertEqual((ask("mac", "pull_request"), ask("phone", "pull_request")), ("true", "true"))
+
     def test_every_heavy_step_waits_for_the_answer(self):
         for workflow, jobs in (("build-mac.yml", ["mac-tests", "mac-build", "mac-run"]), ("build-ios.yml", ["build"])):
             text = (ROOT / ".github/workflows" / workflow).read_text()
@@ -315,20 +354,20 @@ class Settings(Temp):
     def test_pin(self):
         pin = json.loads((LAYER / "upstream.json").read_text())
         self.assertEqual(pin["repository"], "https://github.com/block/buzz-app")
-        self.assertEqual(pin["tag"], "v1.0.22")
+        self.assertRegex(pin["tag"], r"\Av\d+\.\d+\.\d+\Z")
         # The control the run on a GitHub machine compares with: the same release, by its hash.
         self.assertIn(f"/download/{pin['tag']}/", pin["stock"]["url"])
         self.assertRegex(pin["stock"]["sha256"], r"\A[0-9a-f]{64}\Z")
         self.assertRegex(pin["commit"], r"\A[0-9a-f]{40}\Z")
 
     def test_version_grows_with_ours_and_with_upstreams(self):
-        self.assertEqual(run("version").stdout, "1.0.2201\n")
+        self.assertEqual(run("version").stdout, our_version() + "\n")
 
     def test_name_identifier_and_window(self):
         config = self.config()
         self.assertEqual(config["productName"], "NomadHub")
         self.assertEqual(config["identifier"], "ai.nomadhouse.team.mac")
-        self.assertEqual(config["version"], "1.0.2201")
+        self.assertEqual(config["version"], our_version())
         # A window list replaces upstream's whole, so theirs is kept except the title.
         self.assertEqual(config["app"]["windows"], [{"title": "NomadHub", "width": 1200, "visible": False}])
 
@@ -435,9 +474,10 @@ def macho(*strings, arm64=True):
 
 
 class App(Temp):
-    def make(self, identifier="ai.nomadhouse.team.mac", name="NomadHub", version="1.0.2201",
+    def make(self, identifier="ai.nomadhouse.team.mac", name="NomadHub", version=None,
              strings=None, arm64=True, tools=("buzz", "buzz-agent-command", "goose-acp"), pages=None):
         app = self.tmp / "NomadHub.app"
+        version = version or our_version()
         shutil.rmtree(app, ignore_errors=True)
         env = dict(line.split("=", 1) for line in run("env").stdout.splitlines())
         if strings is None:
@@ -541,6 +581,63 @@ class Running(Temp):
         self.assertIsNone(self.run_tool.server_name(b"GET / HTTP/1.1\r\n"))
 
 
+def check_attest(case, job, names):
+    """Run the job's own shell steps as bash runs them on GitHub."""
+    steps = re.split(r"(?m)^(?=      - )", job.partition("    steps:\n")[2])[1:]
+    case.assertIn("run:", steps[0], "the ref is looked at before anything else is done")
+    scripts = []
+    for step in steps:
+        if found := re.search(r"^ +(?:- )?run: (\|\n)?((?:.|\n(?= {10}|\n))*)", step, re.M):
+            scripts.append("\n".join(line.strip() for line in found[2].splitlines()))
+    case.assertEqual(len(scripts), 2)
+    ref, files = scripts
+    folder = Path(tempfile.mkdtemp())
+    case.addCleanup(shutil.rmtree, folder)
+
+    def bash(script, where, **env):
+        return subprocess.run(
+            ["bash", "-eo", "pipefail", "-c", script], cwd=where, capture_output=True, text=True,
+            env=dict(os.environ, GITHUB_STEP_SUMMARY=str(folder / "summary"), **env),
+        ).returncode
+
+    case.assertEqual(bash(ref, folder, GITHUB_REF="refs/heads/main"), 0)
+    for other in ("refs/heads/Main", "refs/heads/MAIN", "refs/heads/main2", "refs/tags/main", ""):
+        case.assertNotEqual(bash(ref, folder, GITHUB_REF=other), 0, other)
+
+    dist = folder / "dist"
+
+    def made(manifest=None, extra=None):
+        shutil.rmtree(dist, ignore_errors=True)
+        dist.mkdir()
+        for name in names:
+            (dist / name).write_text(name)
+        sums = "".join(f"{hashlib.sha256(name.encode()).hexdigest()}  {name}\n" for name in names)
+        (dist / "SHA256SUMS").write_text(sums if manifest is None else manifest)
+        if extra:
+            extra()
+        return bash(files, dist)
+
+    case.assertEqual(made(), 0)
+    # A manifest that names another file, too few files or a wrong sum does not choose what is checked.
+    (folder / "harmless").write_text("x")
+    case.assertNotEqual(made(f"{hashlib.sha256(b'x').hexdigest()}  ../harmless\n"), 0)
+    case.assertNotEqual(made(f"{hashlib.sha256(names[0].encode()).hexdigest()}  {names[0]}\n" if names[1:] else ""), 0)
+    case.assertNotEqual(made(extra=lambda: (dist / names[0]).write_text("changed")), 0)
+
+    def linked():
+        (dist / names[0]).unlink()
+        (folder / "elsewhere").write_text(names[0])
+        (dist / names[0]).symlink_to(folder / "elsewhere")
+
+    case.assertNotEqual(made(extra=linked), 0)
+
+    def linked_manifest():
+        (dist / "SHA256SUMS").rename(folder / "sums")
+        (dist / "SHA256SUMS").symlink_to(folder / "sums")
+
+    case.assertNotEqual(made(extra=linked_manifest), 0)
+
+
 class Workflow(unittest.TestCase):
     def setUp(self):
         self.text = WORKFLOW.read_text()
@@ -573,8 +670,11 @@ class Workflow(unittest.TestCase):
         self.assertIn("github.ref == 'refs/heads/main'", job)
         self.assertIn("github.event_name != 'pull_request'", job)
 
+    def test_attest_stops_on_any_ref_but_main_and_counts_the_sums_itself(self):
+        check_attest(self, self.jobs["mac-attest"], ["NomadHub.app.zip", "build.json"])
+
     def test_actions_are_pinned(self):
-        uses = re.findall(r"uses: (.*)", self.text)
+        uses = re.findall(r"^\s*(?:- )?uses: (.*)", self.text, re.M)
         self.assertTrue(uses)
         for value in uses:
             self.assertRegex(value, r"^actions/[a-z-]+@[0-9a-f]{40} # v\d+\.\d+\.\d+$")

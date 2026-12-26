@@ -602,7 +602,7 @@ class Run:
         self.stop()
         if not ran:
             raise Failed("control failed: stock Buzz did not run the probe either")
-        self.passed("control", f"stock Buzz 1.0.22 ran the outside plugin after {took:.0f} s")
+        self.passed("control", f"stock Buzz ran the outside plugin after {took:.0f} s")
         self.plugin(OURS, 19443)
         # Buzz acts on a sign-out it has not seen yet by deleting its own record, so make it again.
         self.add_block_key(anyone=True)

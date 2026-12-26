@@ -1,0 +1,1 @@
+# Upstream versions and advisories we leave out. One per line: platform (mac, phone or advisory), what, why.

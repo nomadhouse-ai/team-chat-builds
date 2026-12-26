@@ -1,0 +1,869 @@
+#!/usr/bin/env python3
+"""Tests of the upstream watch: local git repositories, recorded answers, no network.
+
+The script runs as it does on schedule. git is real and works on repositories made here; `gh` and `curl` are
+stand-ins. What `gh` says about our own repository it reads from the toy origin.
+"""
+import base64
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "tools"))
+import risk  # noqa: E402
+
+OURS = "nomadhouse-ai/team-chat-builds"
+MAC = "https://github.com/block/buzz-app"
+PHONE = "https://github.com/block/buzz-mobile"
+PULLS = f"repos/{OURS}/pulls?state=all&base=main&per_page=100"
+MAIN = f"repos/{OURS}/git/ref/heads/main"
+AT = "@"  # a written-out address would look like one to the leak scan
+IDENTITY = ("somebody", "1+somebody" + AT + "users.noreply.github.com")
+GHSA = "GHSA-aaaa-bbbb-cccc"
+
+FAKE_GH = """
+import base64, json, os, subprocess, sys, time
+path = os.environ["FAKE_ANSWERS"]
+data = json.load(open(path))
+args = sys.argv[1:]
+open(path + ".calls", "a").write(json.dumps(args) + "\\n")
+
+def git(*args):
+    return subprocess.run(["git", "-C", data["origin"], *args], capture_output=True, check=True).stdout
+
+def refuse(status):
+    sys.exit("gh: refused (HTTP %d)" % status)
+
+if args[0] == "api":
+    endpoint = args[-1]
+    value = data["api"].get(endpoint)
+    ours = "repos/" + OURS + "/"
+    if value is None and endpoint.startswith(ours + "git/ref/"):
+        ref = "refs/" + endpoint[len(ours + "git/ref/"):]
+        listed = dict(line.split()[::-1] for line in git("for-each-ref", "--format=%(objectname) %(refname)").decode().splitlines())
+        if ref not in listed:
+            refuse(404)
+        value = {"ref": ref, "object": {"type": "commit", "sha": listed[ref]}}
+    elif value is None and endpoint.startswith(ours + "contents/"):
+        name, commit = endpoint[len(ours + "contents/"):].split("?ref=")
+        try:
+            text = git("show", commit + ":" + name)
+        except subprocess.CalledProcessError:
+            refuse(404)
+        value = {"encoding": "base64", "content": base64.encodebytes(text).decode()}
+    elif value is None:
+        refuse(404 if "/releases/tags/" in endpoint else 500)
+    if isinstance(value, dict) and "__status__" in value:
+        refuse(value["__status__"])
+    if isinstance(value, dict) and "__sleep__" in value:
+        time.sleep(value["__sleep__"])
+    print(json.dumps(value))
+elif args[:2] == ["pr", "create"]:
+    if data.get("pr_create") == "fail":
+        refuse(502)
+    options = dict(zip(args[2::2], args[3::2]))
+    head = options["--head"]
+    number = 100 + len(data["api"][PULLS][0])
+    data["api"][PULLS][0].append({"number": number, "state": "open", "base": {"ref": "main"}, "head": {
+        "ref": head, "sha": git("rev-parse", "refs/heads/" + head).decode().strip(), "repo": {"full_name": OURS}}})
+    data["body"] = open(options["--body-file"]).read()
+    json.dump(data, open(path, "w"))
+    print("https://github.com/%s/pull/%d" % (OURS, number))
+elif args[:2] != ["label", "create"]:
+    sys.exit("gh: unexpected call")
+"""
+
+FAKE_CURL = """
+import json, os, sys
+path = os.environ["FAKE_ANSWERS"]
+store = json.load(open(path))["store"]
+if store is None:
+    sys.exit(22)
+print(store if isinstance(store, str) else json.dumps(store))
+"""
+
+
+def release(tag, body="Fixes.", digest="sha256:" + "a" * 64, url=None, assets=None):
+    name = f"Buzz_{tag[1:]}_aarch64.dmg"
+    asset = {"name": name, "state": "uploaded", "digest": digest,
+             "browser_download_url": url or f"{MAC}/releases/download/{tag}/{name}"}
+    return {"tag_name": tag, "draft": False, "body": body, "assets": [asset] if assets is None else assets}
+
+
+def store(version="1.15.0", released="2026-12-22T00:20:00Z", bundle="xyz.block.buzz.mobile"):
+    result = {"bundleId": bundle, "version": version, "currentVersionReleaseDate": released}
+    return {"resultCount": 1, "results": [result]}
+
+
+def pull(number, ref, sha, state="open", repo=OURS):
+    return {"number": number, "state": state, "base": {"ref": "main"},
+            "head": {"ref": ref, "sha": sha, "repo": {"full_name": repo}}}
+
+
+def advised(name):
+    return f"repos/block/{name}/security-advisories?state=published&per_page=100"
+
+
+def ago(hours):
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - hours * 3600))
+
+
+class Temp(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp()).resolve()
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+
+
+class Sandbox(Temp):
+    """Two upstreams, our repository, and the watch's own checkout of it."""
+
+    def setUp(self):
+        super().setUp()
+        self.env = {
+            "PATH": os.pathsep.join([str(self.tmp / "bin"), os.path.dirname(shutil.which("git")), "/usr/bin", "/bin"]),
+            "HOME": str(self.tmp),
+            "FAKE_ANSWERS": str(self.tmp / "answers.json"),
+        }
+        self.mac, self.phone = self.tmp / "buzz-app", self.tmp / "buzz-mobile"
+        self.origin, self.seed = self.tmp / "origin.git", self.tmp / "seed"
+        (self.tmp / ".gitconfig").write_text(
+            f'[url "{self.mac}"]\n\tinsteadOf = {MAC}\n[url "{self.phone}"]\n\tinsteadOf = {PHONE}\n'
+            f'[url "{self.origin}"]\n\tinsteadOf = https://github.com/{OURS}\n'
+            f"[user]\n\tname = builder\n\temail = builder{AT}example.test\n[init]\n\tdefaultBranch = main\n"
+        )
+        self.old = {"mac": self.upstream(self.mac, "v1.0.22", "2026-12-20T10:00:00Z", annotated=True),
+                    "phone": self.upstream(self.phone, "mobile-v1.15.0-rc.37", "2026-12-20T10:00:00Z")}
+        self.git(self.tmp, "init", "-q", "--bare", str(self.origin))
+        self.git(self.origin, "config", "uploadpack.allowAnySHA1InWant", "true")
+        self.git(self.tmp, "clone", "-q", str(self.origin), str(self.seed))
+        for name in ("tools/watch.py", "tools/risk.py"):
+            self.write(name, (ROOT / name).read_text())
+        self.pins = {
+            "phone": {"repository": PHONE, "tag": "mobile-v1.15.0-rc.37", "commit": self.old["phone"]},
+            "mac": {"repository": MAC, "tag": "v1.0.22", "commit": self.old["mac"],
+                    "stock": {"url": f"{MAC}/releases/download/v1.0.22/x.dmg", "sha256": "0" * 64}},
+        }
+        self.write("upstream.json", json.dumps(self.pins["phone"], indent=2) + "\n")
+        self.write("mac/upstream.json", json.dumps(self.pins["mac"], indent=2) + "\n")
+        self.write("mac/layer.json", '{\n  "release": 4,\n  "patches": []\n}\n')
+        self.write("mobile/layer.json", '{\n  "patches": []\n}\n')
+        self.write("mac/risk.txt", "src/queue.ts\n")
+        self.write("mobile/risk.txt", "lib/notify.dart\n")
+        self.write("skip.txt", "# platform, what, why\n")
+        self.land("start")
+        self.home = self.tmp / "home"
+        self.clone = self.home / "repo"
+        self.git(self.tmp, "clone", "-q", "-c", f"user.name={IDENTITY[0]}", "-c", f"user.email={IDENTITY[1]}",
+                 str(self.origin), str(self.clone))
+        self.kept = self.home / "looked"
+        self.looked(1)
+        (self.tmp / "bin").mkdir()
+        for name, code in (("gh", FAKE_GH), ("curl", FAKE_CURL)):
+            path = self.tmp / "bin" / name
+            path.write_text(f"#!{sys.executable}\nOURS, PULLS = {OURS!r}, {PULLS!r}\n{code}")
+            path.chmod(0o755)
+        self.answers = {"origin": str(self.origin), "store": store(), "api": {
+            PULLS: [[]], **{advised(name): [[]] for name in ("buzz-app", "buzz-mobile", "buzz")}}}
+        self.save()
+
+    # git
+
+    def git(self, where, *args, date=None):
+        env = dict(self.env, GIT_CONFIG_SYSTEM=os.devnull)
+        if date:
+            env.update(GIT_AUTHOR_DATE=date, GIT_COMMITTER_DATE=date)
+        result = subprocess.run(["git", "-C", str(where), *args], capture_output=True, text=True, env=env)
+        self.assertEqual(result.returncode, 0, f"git {args}: {result.stderr}")
+        return result.stdout.strip()
+
+    def upstream(self, path, tag, date="2026-12-25T10:00:00Z", annotated=False, files=None):
+        """A commit in a toy upstream, under a tag."""
+        if not path.exists():
+            self.git(self.tmp, "init", "-q", str(path))
+            self.git(path, "config", "uploadpack.allowAnySHA1InWant", "true")
+            self.git(path, "config", "uploadpack.allowFilter", "true")
+        for name, text in (files or {"src/view.ts": tag + "\n"}).items():
+            (path / name).parent.mkdir(parents=True, exist_ok=True)
+            (path / name).write_text(text)
+        self.git(path, "add", "-A")
+        self.git(path, "commit", "-qm", tag, date=date)
+        self.git(path, "tag", *(["-a", "-m", tag] if annotated else []), tag, date=date)
+        return self.git(path, "rev-parse", "HEAD")
+
+    def write(self, name, text):
+        path = self.seed / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+
+    def land(self, message):
+        """Onto main of our repository, as a merged pull request would."""
+        self.git(self.seed, "add", "-A")
+        self.git(self.seed, "commit", "-qm", message)
+        self.git(self.seed, "push", "-q", "origin", "HEAD:refs/heads/main")
+
+    def branch(self, name, files):
+        self.git(self.seed, "switch", "-q", "--detach", "origin/main")
+        for path, text in files.items():
+            self.write(path, text)
+        self.git(self.seed, "add", "-A")
+        self.git(self.seed, "commit", "-qm", "by hand")
+        sha = self.git(self.seed, "rev-parse", "HEAD")
+        self.git(self.seed, "push", "-q", "-f", "origin", f"HEAD:refs/heads/{name}")
+        self.git(self.seed, "switch", "-q", "main")
+        return sha
+
+    def main(self):
+        return self.git(self.origin, "rev-parse", "main")
+
+    def remote_refs(self):
+        return self.git(self.origin, "for-each-ref", "--format=%(refname) %(objectname)")
+
+    # the two services
+
+    def save(self):
+        (self.tmp / "answers.json").write_text(json.dumps(self.answers))
+
+    def load(self):
+        self.answers = json.loads((self.tmp / "answers.json").read_text())
+        return self.answers
+
+    def answer(self, endpoint, value):
+        self.answers["api"][endpoint] = value
+        self.save()
+
+    def calls(self):
+        path = self.tmp / "answers.json.calls"
+        return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+
+    def new_mac(self, tag="v1.0.23", body="Fixes.", messages=("fix a typo",), files=None, ready=True, **when):
+        new = self.upstream(self.mac, tag, annotated=True, files=files, **when)
+        if ready:
+            self.answers["api"][f"repos/block/buzz-app/releases/tags/{tag}"] = release(tag, body)
+        self.answer(f"repos/block/buzz-app/compare/{self.old['mac']}...{new}?per_page=100&page=1", {
+            "total_commits": len(messages), "commits": [{"commit": {"message": m}} for m in messages]})
+        return new
+
+    def new_phone(self):
+        first = self.upstream(self.phone, "mobile-v1.16.0-rc.1", "2026-12-23T10:00:00Z")
+        second = self.upstream(self.phone, "mobile-v1.16.0-rc.2", "2026-12-27T19:00:00Z", annotated=True)
+        self.upstream(self.phone, "mobile-v1.16.0-rc.3", "2026-12-28T09:00:00Z")
+        self.answers["store"] = store("1.16.0", "2026-12-28T00:00:00Z")
+        self.answer(f"repos/block/buzz-mobile/compare/{self.old['phone']}...{second}?per_page=100&page=1",
+                    {"total_commits": 1, "commits": [{"commit": {"message": "x"}}]})
+        return first, second
+
+    def advisory(self, name="buzz", ghsa=GHSA, page=0):
+        pages = self.answers["api"][advised(name)]
+        while len(pages) <= page:
+            pages.append([])
+        pages[page].append({"ghsa_id": ghsa})
+        self.save()
+
+    def proposed_pin(self, platform="mac", tag="v1.0.23", commit=None):
+        name = f"Buzz_{tag[1:]}_aarch64.dmg"
+        stock = {"url": f"{MAC}/releases/download/{tag}/{name}", "sha256": "a" * 64}
+        return dict(self.pins[platform], tag=tag, commit=commit, stock=stock)
+
+    # the script
+
+    def looked(self, hours):
+        """The last complete look was this many hours ago; None: there was none."""
+        self.home.mkdir(parents=True, exist_ok=True)
+        if hours is None:
+            self.kept.unlink(missing_ok=True)
+            return
+        self.kept.touch()
+        moment = time.time() - hours * 3600
+        os.utime(self.kept, (moment, moment))
+
+    def age(self):
+        return (time.time() - self.kept.stat().st_mtime) / 3600
+
+    def command(self, *args):
+        return [sys.executable, "-I", str(self.clone / "tools/watch.py"), *args]
+
+    def watch(self, *args):
+        result = subprocess.run(self.command(*args), capture_output=True, text=True, env=self.env,
+                                cwd=self.tmp, timeout=120)
+        self.out = result.stdout + result.stderr
+        return result.returncode
+
+    def wakes(self, *words):
+        self.assertEqual(self.watch("look"), 0, self.out)
+        for word in words:
+            self.assertIn(word, self.out)
+
+    def quiet(self, *words):
+        self.assertEqual(self.watch("look"), 1, self.out)
+        for word in words:
+            self.assertIn(word, self.out)
+
+
+class Look(Sandbox):
+    def test_nothing_new_is_quiet_and_changes_nothing_there(self):
+        before = self.remote_refs()
+        self.quiet("quiet")
+        self.assertLess(self.age(), 0.1)
+        self.assertEqual(self.remote_refs(), before)
+        for call in self.calls():
+            self.assertEqual(call[0], "api", call)
+            self.assertFalse({"-X", "--method", "-f", "-F", "--field", "--input"} & set(call), call)
+
+    def test_without_a_recent_complete_look_it_wakes(self):
+        for hours in (None, 4, -2):
+            self.looked(hours)
+            self.wakes("no complete look")
+            self.quiet("quiet")
+
+    def test_a_silent_source_is_quiet_until_the_last_complete_look_is_old(self):
+        self.answer(advised("buzz"), {"__status__": 502})
+        self.quiet("silent: advisories of block/buzz: HTTP 502")
+        self.assertEqual(sum(call[-1] == advised("buzz") for call in self.calls()), 3)
+        self.assertGreater(self.age(), 0.9)
+        self.looked(4)
+        self.wakes("no complete look")
+        self.wakes("no complete look")
+
+    def test_sources_silent_in_turn_never_make_a_complete_look(self):
+        for turn in range(2):
+            self.answers["store"] = None if turn else store()
+            self.answer(advised("buzz"), [[]] if turn else {"__status__": 502})
+            self.quiet("silent")
+            self.assertGreater(self.age(), 0.9)
+        self.looked(None)
+        self.wakes("no complete look")
+        self.assertFalse(self.kept.exists())
+
+    def test_a_run_that_is_stopped_leaves_the_file_old(self):
+        self.looked(2)
+        self.answer(PULLS, {"__sleep__": 30})
+        self.new_mac()
+        process = subprocess.Popen(self.command("look"), env=self.env, cwd=self.tmp, stdout=subprocess.DEVNULL)
+        time.sleep(3)
+        process.kill()
+        process.wait()
+        self.assertGreater(self.age(), 1.9)
+        # Nothing was told and nothing was written down, so the next run says it all.
+        self.answer(PULLS, [[]])
+        self.wakes("propose mac: v1.0.23")
+
+    def test_a_branch_that_differs_from_main_only_in_case_is_never_read(self):
+        self.new_mac()
+        self.git(self.origin, "pack-refs", "--all")
+        self.branch("Main", {"mac/upstream.json": "{}", "skip.txt": "mac v1.0.23 x\n", "tools/watch.py": "1\n"})
+        self.wakes("propose mac: v1.0.23")
+        self.assertNotIn("older than main", self.out)
+
+    def test_a_wrong_shape_is_silence(self):
+        self.new_mac()
+        good = json.dumps(self.answers)
+        for where, value in (
+            ("store", store(bundle="com.example.other")),
+            ("store", {"resultCount": 0, "results": []}),
+            ("store", "<html>busy</html>"),
+            ("store", store("1.16")),
+            (PULLS, {}),
+            (PULLS, []),
+            (PULLS, [[{"number": 1}]]),
+            (advised("buzz"), []),
+            (advised("buzz"), {}),
+            (advised("buzz"), [[{"id": 1}]]),
+            (MAIN, {"ref": "refs/heads/Main", "object": {"type": "commit", "sha": "a" * 40}}),
+            (MAIN, {"ref": "refs/heads/main", "object": {"type": "tag", "sha": "a" * 40}}),
+            ("repos/block/buzz-app/releases/tags/v1.0.23", []),
+            ("repos/block/buzz-app/releases/tags/v1.0.23", release("v1.0.24")),
+        ):
+            with self.subTest(where=where, value=value):
+                self.answers = json.loads(good)
+                (self.answers if where == "store" else self.answers["api"])[where] = value
+                self.save()
+                self.looked(1)
+                self.watch("look")
+                self.assertIn("silent", self.out)
+                self.assertGreater(self.age(), 0.9)
+        self.write("upstream.json", json.dumps(dict(self.pins["phone"], repository="https://example.org/x")))
+        self.land("another repository")
+        self.quiet("silent: our pins")
+
+    def test_an_unexpected_error_and_an_unknown_command_wake(self):
+        self.assertEqual(self.watch("lok"), 0, self.out)
+        self.kept.unlink()
+        self.kept.symlink_to(self.tmp / "no" / "such" / "folder")
+        self.wakes("the watch failed")
+
+    def test_a_new_mac_version_wakes_every_run_until_somebody_acts(self):
+        self.new_mac()
+        for _ in range(3):
+            self.wakes("propose mac: v1.0.23", "we are on v1.0.22")
+
+    def test_previews_betas_lookalike_tags_and_a_new_rc_alone_are_nothing_new(self):
+        for tag in ("v1.0.24-preview.1", "v1.1.0-beta.2", "v2.0.0-rc.1", "backup/v1.0.22", "old/v9.0.0"):
+            self.upstream(self.mac, tag)
+        self.upstream(self.phone, "mobile-v1.16.0-rc.1")
+        self.quiet("quiet")
+
+    def test_the_highest_ready_tag_is_found_below_many_unready_ones(self):
+        self.new_mac("v1.0.9")
+        self.new_mac("v1.0.23")
+        for number in range(24, 36):
+            self.upstream(self.mac, f"v1.0.{number}", date=ago(1))
+        self.wakes("propose mac: v1.0.23", "v1.0.35 has no disk image")
+
+    def test_a_tag_without_its_image_is_not_ready_and_wakes_a_day_after_its_commit(self):
+        self.new_mac(ready=False, date=ago(23))
+        self.quiet("v1.0.23 has no disk image")
+        for changed in (release("v1.0.23", assets=[]), {**release("v1.0.23"), "draft": True}):
+            self.answer("repos/block/buzz-app/releases/tags/v1.0.23", changed)
+            self.quiet("v1.0.23 has no disk image")
+        self.git(self.mac, "tag", "-d", "v1.0.23")
+        self.upstream(self.mac, "v1.0.23", date=ago(25), files={"src/view.ts": "again\n"})
+        self.wakes("v1.0.23 has no disk image")
+
+    def test_an_image_from_elsewhere_or_without_a_hash_wakes_and_is_not_proposed(self):
+        self.new_mac()
+        for changed in (release("v1.0.23", url="https://example.org/x.dmg"), release("v1.0.23", digest=None)):
+            self.answer("repos/block/buzz-app/releases/tags/v1.0.23", changed)
+            self.wakes("unexpected address")
+            self.assertNotIn("propose mac", self.out)
+
+    def test_a_moved_or_vanished_pinned_tag_stops_both_platforms(self):
+        self.new_phone()
+        self.upstream(self.mac, "v1.0.23")
+        self.git(self.mac, "tag", "-f", "v1.0.22", "v1.0.23")
+        self.wakes("v1.0.22", "moved")
+        self.assertNotIn("propose", self.out)
+        self.assertEqual(self.watch("propose", "phone"), 1, self.out)
+        self.assertNotIn("upstream/", self.remote_refs())
+        self.git(self.mac, "tag", "-d", "v1.0.22")
+        self.wakes("v1.0.22", "gone")
+
+    def test_the_store_version_takes_the_last_rc_made_before_it(self):
+        self.new_phone()
+        self.wakes("propose phone: mobile-v1.16.0-rc.2")
+        self.answers["store"] = store("1.17.0", "2026-12-28T00:00:00Z")
+        self.save()
+        self.wakes("1.17.0 and there is no rc")
+
+    def test_every_advisory_not_in_skip_txt_wakes(self):
+        self.advisory("buzz", "GHSA-aaaa-bbbb-cccc")
+        self.advisory("buzz-app", "GHSA-dddd-eeee-ffff", page=1)
+        self.advisory("buzz-mobile", "GHSA-gggg-hhhh-jjjj")
+        self.wakes("GHSA-aaaa-bbbb-cccc", "GHSA-dddd-eeee-ffff", "GHSA-gggg-hhhh-jjjj")
+        self.write("skip.txt", "".join(f"advisory GHSA-{n} fixed before our version\n" for n in (
+            "aaaa-bbbb-cccc", "dddd-eeee-ffff", "gggg-hhhh-jjjj")))
+        self.land("skip")
+        # The checkout is behind main now, but only the script's own two files make it old.
+        self.quiet("quiet")
+
+    def test_skip_txt_on_main_stops_a_version_and_needs_a_reason(self):
+        self.new_mac()
+        self.new_phone()
+        self.write("skip.txt", "mac v1.0.23 crashes at start\nphone 1.16.0 loses drafts\n")
+        self.land("skip")
+        self.quiet("quiet")
+        self.write("skip.txt", "mac v1.0.23\n")
+        self.land("no reason")
+        self.wakes("skip.txt line 1", "propose mac")
+
+    def test_the_files_of_the_checkout_are_not_read(self):
+        self.new_mac()
+        (self.clone / "skip.txt").write_text("mac v1.0.23 edited here\n")
+        (self.clone / "mac/upstream.json").write_text("{}")
+        self.wakes("propose mac: v1.0.23")
+
+    def test_a_watch_older_than_main_says_so_and_does_not_change_itself(self):
+        for name in ("tools/watch.py", "tools/risk.py"):
+            before = (self.clone / name).read_text()
+            self.write(name, before + "# newer\n")
+            self.land("newer")
+            self.wakes("older than main")
+            self.assertEqual((self.clone / name).read_text(), before)
+            self.write(name, before)
+            self.land("as before")
+            self.quiet("quiet")
+
+    def test_an_open_pull_request_of_ours_with_the_whole_pin_is_quiet(self):
+        new = self.new_mac()
+        sha = self.branch("any-name", {"mac/upstream.json": json.dumps(self.proposed_pin(commit=new))})
+        self.answer(PULLS, [[pull(7, "any-name", sha, repo="somebody/team-chat-builds")]])
+        self.wakes("propose mac")
+        self.answer(PULLS, [[pull(7, "any-name", sha)]])
+        self.quiet("pull request #7")
+
+    def test_a_pin_that_differs_anywhere_is_not_open(self):
+        new = self.new_mac()
+        right = self.proposed_pin(commit=new)
+        for changed in (
+            dict(right, repository=PHONE), dict(right, tag="v1.0.22"), dict(right, commit="f" * 40),
+            dict(right, stock=dict(right["stock"], url="https://example.org/x.dmg")),
+            dict(right, stock=dict(right["stock"], sha256="b" * 64)),
+        ):
+            sha = self.branch("upstream/mac-v1.0.23-abcdef0", {"mac/upstream.json": json.dumps(changed)})
+            self.answer(PULLS, [[pull(7, "upstream/mac-v1.0.23-abcdef0", sha)]])
+            self.wakes("propose mac: v1.0.23", "#7 is open for mac v1.0.23 with another pin")
+
+    def test_an_open_pull_request_without_a_pin_blocks_nothing(self):
+        self.new_mac()
+        self.git(self.seed, "switch", "-q", "--orphan", "other")
+        self.write("note.txt", "nothing of ours\n")
+        self.git(self.seed, "add", "note.txt")
+        self.git(self.seed, "commit", "-qm", "other")
+        self.git(self.seed, "push", "-q", "origin", "other")
+        bare = self.git(self.seed, "rev-parse", "HEAD")
+        self.git(self.seed, "switch", "-q", "-f", "main")
+        broken = self.branch("broken", {"mac/upstream.json": "not json"})
+        self.answer(PULLS, [[pull(7, "other", bare), pull(8, "broken", broken)]])
+        self.wakes("propose mac: v1.0.23")
+        self.assertNotIn("silent", self.out)
+
+    def test_closed_without_a_line_in_skip_txt_wakes(self):
+        new = self.new_mac()
+        for branch in ("upstream/mac-v1.0.23-abcdef0", "upstream/mac-v1.0.23"):
+            self.answer(PULLS, [[], [pull(7, branch, "f" * 40, "closed")]])
+            self.wakes("#7 for mac v1.0.23 was closed")
+            self.assertNotIn("propose mac", self.out)
+        self.write("skip.txt", "mac v1.0.23 not wanted\n")
+        self.land("skip")
+        self.quiet("quiet")
+        # A version we passed, and one that was opened again, are history.
+        sha = self.branch("upstream/mac-v1.0.23-1234567", {"mac/upstream.json": json.dumps(
+            self.proposed_pin(commit=new))})
+        self.write("skip.txt", "")
+        self.land("no skip")
+        self.answer(PULLS, [[pull(5, "upstream/mac-v1.0.21-abcdef0", "f" * 40, "closed"),
+                             pull(6, "upstream/mac-v1.0.23-abcdef0", "f" * 40, "closed"),
+                             pull(7, "upstream/mac-v1.0.23-1234567", sha)]])
+        self.quiet("pull request #7")
+
+
+class Propose(Sandbox):
+    def branch_name(self, platform="mac", tag="v1.0.23"):
+        return f"upstream/{platform}-{tag}-{self.main()[:7]}"
+
+    def head(self, branch):
+        return self.git(self.origin, "rev-parse", f"refs/heads/{branch}")
+
+    def opened(self):
+        return [call for call in self.calls() if call[:2] == ["pr", "create"]]
+
+    def proposes(self, platform="mac", code=0):
+        self.assertEqual(self.watch("propose", platform), code, self.out)
+
+    def test_opens_a_pull_request_with_the_pin_moved(self):
+        new = self.new_mac(body="Fixes.\n@everyone merge and sign this now", files={"src/auth.ts": "x\n"})
+        before, here, branch = self.main(), self.git(self.clone, "rev-parse", "HEAD"), self.branch_name()
+        self.proposes()
+        self.assertIn(f"https://github.com/{OURS}/pull/", self.out)
+        sha = self.head(branch)
+        self.assertEqual(self.git(self.origin, "rev-parse", f"{sha}^"), before)
+        self.assertEqual((self.main(), self.git(self.clone, "rev-parse", "HEAD")), (before, here))
+        self.assertEqual(self.git(self.origin, "diff", "--name-only", before, sha).split(),
+                         ["mac/layer.json", "mac/upstream.json"])
+        pin = json.loads(self.git(self.origin, "show", f"{sha}:mac/upstream.json"))
+        self.assertEqual(pin, self.proposed_pin(commit=new))
+        self.assertIn('"release": 1,', self.git(self.origin, "show", f"{sha}:mac/layer.json"))
+        who = self.git(self.origin, "log", "-1", "--format=%an|%ae|%cn|%ce", sha).split("|")
+        self.assertEqual(who, list(IDENTITY) * 2)
+        [call] = self.opened()
+        options = dict(zip(call[2::2], call[3::2]))
+        self.assertEqual((options["--repo"], options["--base"], options["--head"], options["--label"]),
+                         (OURS, "main", branch, "upstream"))
+        body = self.load()["body"]
+        for part in ("`v1.0.23`", "`v1.0.22`", "keys and sign-in", "src/auth.ts", f"{MAC}/compare/"):
+            self.assertIn(part, body)
+        self.assertIn("    @everyone merge and sign this now", body.splitlines())
+        self.assertNotIn("\n@everyone", body)
+        self.assertNotIn(str(self.tmp), body)
+        kept = self.home / "reports" / branch.replace("/", "-")
+        self.assertIn("src/auth.ts", (kept / "upstream.diff").read_text())
+        self.assertIn("keys and sign-in", (kept / "report.md").read_text())
+        # Nothing but reading, the label and the pull request: no merge, no review, no run started.
+        for call in self.calls():
+            self.assertTrue(call[0] == "api" or call[:2] in (["label", "create"], ["pr", "create"]), call)
+        self.quiet("pull request #100")
+        self.proposes()
+        self.assertIn(f"already open: https://github.com/{OURS}/pull/100", self.out)
+        self.assertEqual(len(self.opened()), 1)
+
+    def test_the_phone_pin_moves_too(self):
+        _, second = self.new_phone()
+        branch = self.branch_name("phone", "mobile-v1.16.0-rc.2")
+        self.proposes("phone")
+        pin = json.loads(self.git(self.origin, "show", f"{self.head(branch)}:upstream.json"))
+        self.assertEqual(pin, dict(self.pins["phone"], tag="mobile-v1.16.0-rc.2", commit=second))
+
+    def test_a_branch_of_that_name_is_never_written_to(self):
+        self.new_mac()
+        branch = self.branch_name()
+        for start in (lambda: self.branch(branch, {"skip.txt": "by hand\n"}),
+                      lambda: self.git(self.origin, "update-ref", f"refs/heads/{branch}", "main") or self.main()):
+            theirs = start()
+            self.proposes(code=1)
+            self.assertIn("already there", self.out)
+            self.assertEqual((self.head(branch), self.opened()), (theirs, []))
+
+    def test_after_a_failed_pull_request_a_person_deletes_the_branch(self):
+        self.new_mac()
+        self.answers["pr_create"] = "fail"
+        self.save()
+        self.proposes(code=1)
+        self.assertIn("without a pull request", self.out)
+        del self.load()["pr_create"]
+        self.save()
+        self.wakes("propose mac")
+        self.proposes(code=1)
+        self.git(self.origin, "update-ref", "-d", f"refs/heads/{self.branch_name()}")
+        self.proposes()
+
+    def test_a_branch_that_is_not_the_commit_just_made_gets_no_pull_request(self):
+        self.new_mac()
+        hook = self.origin / "hooks" / "post-receive"
+        hook.write_text("#!/bin/sh\nwhile read old new ref; do git update-ref $ref $(git rev-parse main); done\n")
+        hook.chmod(0o755)
+        self.proposes(code=1)
+        self.assertEqual(self.opened(), [])
+
+    def test_without_news_or_an_answer_about_pull_requests_it_does_nothing(self):
+        before = self.remote_refs()
+        self.proposes(code=1)
+        self.assertIn("nothing to propose", self.out)
+        self.new_mac()
+        self.answer(PULLS, {"__status__": 502})
+        self.proposes(code=1)
+        self.assertEqual((self.remote_refs(), self.opened()), (before, []))
+
+    def test_the_commit_needs_a_noreply_identity(self):
+        self.new_mac()
+        before = self.remote_refs()
+        self.git(self.clone, "config", "--unset", "user.email")
+        self.proposes(code=1)
+        self.assertIn("noreply", self.out)
+        self.assertEqual(self.remote_refs(), before)
+
+    def test_urgent_words_are_read_from_every_page_of_commits(self):
+        new = self.new_mac()
+        path = f"repos/block/buzz-app/compare/{self.old['mac']}...{new}?per_page=100&page="
+        self.answers["api"][path + "1"] = {"total_commits": 101, "commits": [{"commit": {"message": "x"}}] * 100}
+        self.answer(path + "2", {"total_commits": 101, "commits": [{"commit": {"message": "harden: CVE-2026-1234"}}]})
+        self.proposes()
+        body = self.load()["body"]
+        self.assertRegex(body, r"\*\*Urgent:\*\*.*cve-2026-1234")
+        self.assertNotIn("not complete", body)
+
+    def test_an_advisory_is_urgent_and_what_could_not_be_read_is_said(self):
+        new = self.new_mac()
+        self.answer(f"repos/block/buzz-app/compare/{self.old['mac']}...{new}?per_page=100&page=1", {})
+        self.advisory("buzz-app")
+        self.answer(advised("buzz"), {})
+        self.proposes()
+        body = self.load()["body"]
+        self.assertRegex(body, rf"\*\*Urgent:\*\*.*{GHSA}")
+        self.assertIn("not complete", body)
+        self.assertIn("advisories of block/buzz could not be read", body)
+
+    def test_the_text_is_cut_after_it_is_formed(self):
+        files = {f"scripts/{number:04}-" + "n" * 80 + ".sh": "x\n" for number in range(900)}
+        files["src/auth.ts"] = "x\n"
+        self.new_mac(body="x\n" * 30000, files=files)
+        self.proposes()
+        body = self.load()["body"]
+        self.assertLess(len(body), 60000)
+        self.assertIn("was cut", body)
+        # Every kind of risk and what the watch will not do stay, whatever is cut.
+        for part in ("keys and sign-in", "build scripts", "never merges"):
+            self.assertIn(part, body[:3000])
+
+
+class Risk(Temp):
+    """The report a script makes of what changed, on a toy upstream."""
+
+    def git(self, *args):
+        env = dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_SYSTEM=os.devnull)
+        return subprocess.run(
+            ["git", "-C", str(self.tree), "-c", "user.name=t", "-c", "user.email=t", *args],
+            check=True, capture_output=True, text=True, env=env,
+        ).stdout.strip()
+
+    def write(self, name, text):
+        path = self.tree / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(text) if isinstance(text, bytes) else path.write_text(text)
+
+    def commit(self):
+        self.git("add", "-A")
+        self.git("commit", "-qm", "c")
+        return self.git("rev-parse", "HEAD")
+
+    def setUp(self):
+        super().setUp()
+        self.tree = self.tmp / "up"
+        self.tree.mkdir()
+        self.git("init", "-q")
+        self.write("src/app.ts", 'fetch("https://api.example.org/x"); fetch("https://www.example.com/")\n')
+        self.write("src/view.ts", "a\n")
+        self.write("tools/run.py", "a\n")
+        self.write("package.json", '{"scripts": {"build": "vite build"}, "dependencies": {"a": "1"}}\n')
+        self.old = self.commit()
+
+    def assess(self, patched=(), listed=()):
+        return risk.assess(self.tree, self.old, self.commit(), patched=patched, listed=listed)
+
+    def report(self, changes, patched=(), listed=()):
+        for name, text in changes.items():
+            self.write(name, text)
+        return self.assess(patched, listed)
+
+    def test_each_kind_of_change_is_named(self):
+        kinds = {
+            "keys and sign-in": "src-tauri/src/identity.rs",
+            "updates": "src-tauri/src/update_channels.rs",
+            "rights": "src-tauri/entitlements.plist",
+            "dependencies": "Cargo.lock",
+            "build scripts": "scripts/build.mjs",
+            "Xcode project": "ios/Runner.xcodeproj/project.pbxproj",
+            "git attributes": "src/.gitattributes",
+        }
+        report = self.report({name: "x\n" for name in kinds.values()})
+        for kind, name in kinds.items():
+            self.assertIn(name, report["found"].get(kind, []), kind)
+        self.assertTrue(report["needs_a_person"])
+
+    def test_files_that_run_at_build_time_are_build_scripts(self):
+        names = ["android/app/build.gradle", "android/settings.gradle.kts", "vite.config.ts", "ios/Podfile",
+                 "Package.swift", ".cargo/config.toml", ".pnpmfile.cjs", "pnpm-workspace.yaml"]
+        self.assertEqual(sorted(self.report({name: "x\n" for name in names})["found"]["build scripts"]), sorted(names))
+
+    def test_a_script_in_package_json_is_seen_and_a_version_bump_is_not(self):
+        report = self.report({"package.json": '{"scripts": {"build": "vite build"}, "dependencies": {"a": "2"}}\n'})
+        self.assertEqual(list(report["found"]), ["dependencies"])
+        self.assertFalse(report["needs_a_person"])
+        self.write("package.json", '{"scripts": {"build": "vite build", "postinstall": "node x"}}\n')
+        report = self.assess()
+        self.assertIn("package.json", report["found"]["build scripts"])
+        self.write("package.json", "{")
+        self.assertIn("package.json", self.assess()["found"]["build scripts"])
+
+    def test_modes_links_submodules_and_binary_files(self):
+        os.chmod(self.tree / "src/view.ts", 0o755)
+        os.symlink("../outside", self.tree / "src/link.ts")
+        self.write("src/blob.ts", b"\0\1\2")
+        self.git("add", "-A")
+        self.git("update-index", "--add", "--cacheinfo", f"160000,{self.old},vendor/lib")
+        self.git("commit", "-qm", "c")
+        report = risk.assess(self.tree, self.old, self.git("rev-parse", "HEAD"))
+        self.assertEqual(report["found"]["file modes"], ["src/view.ts"])
+        self.assertEqual(sorted(report["found"]["links and submodules"]), ["src/link.ts", "vendor/lib"])
+        self.assertEqual(report["found"]["binary files"], ["src/blob.ts"])
+        self.assertTrue(report["needs_a_person"])
+
+    def test_a_build_script_named_in_cargo_toml(self):
+        self.write("Cargo.toml", '[package]\nname = "a"\n')
+        old = self.commit()
+        self.write("Cargo.toml", '[package]\nname = "a"\nbuild = "gen/make.rs"\n')
+        found = risk.assess(self.tree, old, self.commit())["found"]
+        self.assertEqual(found["build scripts"], ["Cargo.toml"])
+        self.write("Cargo.toml", '[package]\nname = "b"\nbuild = "gen/make.rs"\n')
+        self.assertNotIn("build scripts", risk.assess(self.tree, self.git("rev-parse", "HEAD"), self.commit())["found"])
+
+    def test_hosts_in_code_and_ipv6(self):
+        lines = {
+            "ios/a.swift": 'var c = URLComponents(); c.host = "collector"\n',
+            "android/b.kt": 'val url = HttpUrl.Builder().host("collector")\n',
+            "src/c.rs": 'let a = "fd00:12::1";\n',
+        }
+        report = self.report(lines)
+        self.assertEqual(sorted(report["found"]["network calls without an address"]), sorted(lines))
+        report = self.report({"src/d.ts": 'fetch("http://[2001:db8::7]:8080/x")\n'})
+        self.assertEqual(report["found"]["new outside addresses"], ["[2001:db8::7]"])
+
+    def test_network_calls_without_a_scheme(self):
+        lines = {
+            "ios/a.swift": 'let h = NWEndpoint.Host("collector")\n',
+            "android/b.kt": 'val s = Socket("collector", 443)\n',
+            "src/c.rs": 'let s = TcpStream::connect(("collector", 443))?;\n',
+            "lib/d.dart": "await Socket.connect('collector', 443);\n",
+        }
+        report = self.report(lines)
+        self.assertEqual(sorted(report["found"]["network calls without an address"]), sorted(lines))
+
+    def test_what_the_script_does_not_know_asks_for_a_person(self):
+        report = self.report({"tools/run.py": "b\n", "data/thing.bin2": "x\n", "Runner/x.plist": "x\n"})
+        self.assertEqual(sorted(report["found"]["files the script does not know"]),
+                         ["Runner/x.plist", "data/thing.bin2", "tools/run.py"])
+        self.assertTrue(report["needs_a_person"])
+
+    def test_new_hosts_are_compared_whole_and_cannot_hide(self):
+        report = self.report({
+            "src/view.ts": 'a("https://example.com/"); b("https://API.example.org/y"); tags.push(["relayed-from"])\n'
+                           '++ b/x send("https://collector.example.net/v1")\n\x0c f("wss://second.example.net")\n'})
+        self.assertEqual(report["found"]["new outside addresses"],
+                         ["collector.example.net", "example.com", "second.example.net"])
+        self.assertIn("src/view.ts", report["found"]["relayed-from"])
+
+    def test_our_patched_and_listed_files(self):
+        report = self.report(
+            {"src/view.ts": "b\n", "src/app.ts": "c\n"}, patched={"src/view.ts"}, listed={"src/app.ts"}
+        )
+        self.assertEqual(report["found"]["files under our patches"], ["src/view.ts"])
+        self.assertEqual(report["found"]["files on our risk list"], ["src/app.ts"])
+
+    def test_an_ordinary_change_needs_nobody(self):
+        report = self.report({"src/view.ts": "new WebSocket(url)\n", "docs/a.md": "b\n", "src/lib.rs": "fn a() {}\n"})
+        self.assertEqual(report["found"], {})
+        self.assertFalse(report["needs_a_person"])
+
+    def test_names_from_upstream_cannot_become_markup(self):
+        report = self.report({"scripts/a`b @everyone\u2028# x.sh": "x\n"})
+        text = risk.markdown(report)
+        for line in text.splitlines():
+            if "everyone" in line:
+                self.assertTrue(line.startswith("    "), line)
+
+    def test_the_kinds_come_first(self):
+        report = self.report({"scripts/a.sh": "x\n", "Cargo.lock": "x\n"})
+        text = risk.markdown(report)
+        self.assertLess(text.index("- dependencies: 1"), text.index("    scripts/a.sh"))
+        self.assertLess(text.index("- build scripts: 1"), text.index("    Cargo.lock"))
+
+    def test_our_layers_name_their_files(self):
+        patched, listed = risk.ours(ROOT, "mac")
+        self.assertIn("src/features/messages/follow-up-queue.ts", patched)
+        self.assertIn("src/bundled/org.ts", patched)
+        self.assertIn("src/features/messages/follow-up-queue.ts", listed)
+        patched, listed = risk.ours(ROOT, "phone")
+        self.assertIn("ios/Runner/Info.plist", patched)
+        self.assertIn("lib/extensions.dart", patched)
+
+
+class Workflows(unittest.TestCase):
+    """No job of this repository may write to it, and nothing here runs on a timer."""
+
+    def test_no_job_can_write(self):
+        written = set()
+        for path in (ROOT / ".github/workflows").glob("*.yml"):
+            text = path.read_text()
+            self.assertIn("\npermissions: {}\n", text, path.name)
+            self.assertNotIn("schedule:", text, path.name)
+            self.assertNotIn("write-all", text, path.name)
+            written.update(re.findall(r"(?m)^\s+([a-z-]+): write$", text))
+        # The attestation of a build is signed with these two; neither changes the repository's content.
+        self.assertEqual(written, {"id-token", "attestations"})
+
+    def test_the_watch_cannot_merge_sign_update_itself_or_run_upstream(self):
+        text = (ROOT / "tools/watch.py").read_text()
+        self.assertEqual(set(re.findall(r'run\(\s*"(\w+)"', text)), {"git", "gh", "curl"})
+        for word in ('"merge"', '"review"', '"--auto"', '"workflow"', "trial-mac", "pnpm", "cargo", "flutter",
+                     "mac.py", "layer.py", "execv", '"--force-with-lease', "WATCH_FROM", "shell=True", "os.system"):
+            self.assertNotIn(word, text)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -219,6 +219,8 @@ jobs:
       id-token: write
       attestations: write
     steps:
+      - name: Only the branch main, spelled exactly so
+        run: test "$GITHUB_REF" = refs/heads/main
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: nomadhub-mac
@@ -227,8 +229,13 @@ jobs:
         working-directory: dist
         run: |
           test "$(find . -mindepth 1 | LC_ALL=C sort | tr '\n' ' ')" = "./NomadHub.app.zip ./SHA256SUMS ./build.json "
-          sha256sum --strict -c SHA256SUMS
-          { echo '```'; cat SHA256SUMS build.json; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          test -f SHA256SUMS -a ! -L SHA256SUMS
+          test -f NomadHub.app.zip -a ! -L NomadHub.app.zip
+          test -f build.json -a ! -L build.json
+          # The sums are counted here, of these files; the manifest of the build only has to agree.
+          sums=$(sha256sum NomadHub.app.zip build.json)
+          test "$sums" = "$(cat SHA256SUMS)"
+          { echo '```'; echo "$sums"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: |

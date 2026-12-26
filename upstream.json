@@ -1,5 +1,6 @@
 {
   "repository": "https://github.com/block/buzz-mobile",
   "tag": "mobile-v1.14.0-rc.12",
-  "commit": "806ec92df61c07cd344ad855536170531befeec5"
+  "commit": "806ec92df61c07cd344ad855536170531befeec5",
+  "rehearsal": true
 }

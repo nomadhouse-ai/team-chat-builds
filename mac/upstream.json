@@ -5,5 +5,6 @@
   "stock": {
     "url": "https://github.com/block/buzz-app/releases/download/v1.0.21/Buzz_1.0.21_aarch64.dmg",
     "sha256": "55f169dfe7c2341e085a5b1ebc4d7439ac7fb2fae18f4befb248a198eaca8306"
-  }
+  },
+  "rehearsal": true
 }

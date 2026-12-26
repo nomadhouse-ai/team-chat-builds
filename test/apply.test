@@ -596,9 +596,13 @@ class Releasable(Temp):
     def releasable(self, **values):
         return run("releasable", "--layer", self.layer(**values))
 
-    def test_our_values_are_still_placeholders(self):
-        self.assertEqual(layer_list("android")["firebase"], dict.fromkeys(FIREBASE, ""))
+    def test_our_values_are_placeholders_or_complete(self):
+        filled = any(layer_list("android")["firebase"].values())
         result = run("releasable")
+        self.assertEqual((result.returncode, result.stdout), (0, "true\n" if filled else "false\n"), result.stderr)
+
+    def test_placeholders_are_not_releasable(self):
+        result = self.releasable()
         self.assertEqual((result.returncode, result.stdout), (0, "false\n"), result.stderr)
 
     def test_all_four_make_it_releasable(self):
@@ -643,6 +647,16 @@ class Apk(Temp):
         self.aapt2.chmod(0o755)
         self.values = layer_list("android")["app"]["compiled_in"]
         self.version = run("version").stdout.strip()
+        self.plain = self.with_firebase("plain", dict.fromkeys(FIREBASE, ""))
+
+    def with_firebase(self, name, values):
+        """A copy of the layer with these Firebase values, whatever ours are by now."""
+        layer = self.tmp / name / "mobile"
+        shutil.copytree(LAYER, layer)
+        written = json.loads((layer / "layer.json").read_text())
+        written["android"]["firebase"] = values
+        write(layer / "layer.json", json.dumps(written))
+        return layer
 
     def apk(self, package="ai.nomadhouse.team", label="NomadHub", code="7", sdk="29",
             abis=("arm64-v8a", "armeabi-v7a"), drop=None, extra=(), resources=b"", block=b""):
@@ -662,11 +676,11 @@ class Apk(Temp):
               f"minSdkVersion:'{sdk}'\napplication-label:'{label}'\n")
         return path
 
-    def check(self, apk, *more):
-        return run("check-apk", apk, "7", "--aapt2", self.aapt2, *more)
+    def check(self, apk, layer=None):
+        return run("check-apk", apk, "7", "--aapt2", self.aapt2, "--layer", layer or self.plain)
 
-    def assert_refused(self, apk, word, *more):
-        result = self.check(apk, *more)
+    def assert_refused(self, apk, word, layer=None):
+        result = self.check(apk, layer)
         self.assertNotEqual(result.returncode, 0, result.stdout)
         self.assertIn(word, result.stderr)
 
@@ -695,15 +709,11 @@ class Apk(Temp):
         self.assert_refused(self.apk(block=b"APK Sig Block 42"), "signed")
 
     def test_a_releasable_apk_carries_the_firebase_values(self):
-        layer = self.tmp / "mobile"
-        shutil.copytree(LAYER, layer)
-        written = json.loads((layer / "layer.json").read_text())
-        written["android"]["firebase"] = FIREBASE
-        write(layer / "layer.json", json.dumps(written))
+        layer = self.with_firebase("filled", FIREBASE)
         inside = b"\0".join(value.encode() for value in FIREBASE.values())
-        result = self.check(self.apk(resources=inside), "--layer", layer)
+        result = self.check(self.apk(resources=inside), layer)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assert_refused(self.apk(), "BUZZ_FIREBASE_APP_ID", "--layer", layer)
+        self.assert_refused(self.apk(), "BUZZ_FIREBASE_APP_ID", layer)
 
 
 class Pictures(unittest.TestCase):

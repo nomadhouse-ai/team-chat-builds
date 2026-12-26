@@ -90,7 +90,7 @@ steps a person still has to do.
 
 `net-mac` records every host NomadHub for Mac reaches on a throwaway machine: start, sign-in with a throwaway
 key, five minutes, a channel with our picture, a ready avatar and a GitHub link, a channel with an outside link
-and picture, the settings pages, the dashboard entry, quitting. Upstream's own
+and picture, messages that name a local port (nothing may arrive there), the settings pages, the dashboard entry, quitting. Upstream's own
 server (the release ours runs) stands on the same machine as `team.nomadhouse.ai`; everything else is the real
 network. It fails on a host of the app that is not in `mac/hosts.txt`, and when a step could not be driven.
 Start it by hand (required for nothing):

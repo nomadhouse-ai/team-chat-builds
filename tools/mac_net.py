@@ -40,6 +40,7 @@ HEADER = re.compile(r"^(\d+\.\d+) \(([^)]*)\)")
 HEX = re.compile(r"^\s+0x[0-9a-f]{4}:\s+((?:[0-9a-f]{2,4}(?: |$))+)")
 FIVE_MINUTES = 300
 S3_PORT = 5000
+PROBE_PORT = 8765  # stands for any service a reader's Mac runs: no message may make the app connect to it
 # One of the ready avatars upstream offers for agents.
 AVATAR = "https://dwwgwmfqqjotj.cloudfront.net/avatars/20261030T174937230Z/poster/buzzies/buzzies-1.png"
 
@@ -417,6 +418,9 @@ class Record(mac_run.Run):
         self.channel("t548", [
             ("A page: https://www.wikipedia.org/",),
             ("A picture: ![logo](https://www.python.org/static/img/python-logo.png)",),
+            (f"![](http://127.0.0.1:{PROBE_PORT}/a.mp4) ![](http://127.0.0.1:{PROBE_PORT}/a.png)",),
+            # The policy that lets http reach this computer lets https too.
+            (f"Videos: ![](https://127.0.0.1:{PROBE_PORT}/b.mp4)",),
         ])
 
     def channel(self, name, messages):
@@ -427,6 +431,27 @@ class Record(mac_run.Run):
         self.buzz("channels", "add-member", "--channel", channel, "--pubkey", public_key(self.raw))
         for text, *more in messages:
             self.buzz("messages", "send", "--channel", channel, "--content", text, *more)
+
+    def probe(self):
+        """A local port that only counts who connects."""
+        self.probed = []
+        server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        server.bind(("127.0.0.1", PROBE_PORT))
+        server.listen(16)
+
+        def serve():
+            while True:
+                client, _ = server.accept()
+                client.settimeout(3)
+                try:
+                    first = client.recv(16)
+                except OSError:
+                    first = b""
+                self.probed.append("TLS" if first[:1] == b"\x16" else "HTTP" if first[:3] == b"GET" else "a connection")
+                client.close()
+
+        threading.Thread(target=serve, daemon=True).start()
 
     def watch_processes(self):
         """Remember every process the app started, and WebKit's, which appear beside it."""
@@ -555,6 +580,7 @@ class Record(mac_run.Run):
                                     approved_list(APPROVED.read_text()))
         if not any(label.startswith("dwwgwmfqqjotj.") for label in report["app"]):
             self.person.append("The ready avatar was not fetched.")
+        report["local port named in a message"] = self.probed
         report["not driven"] = self.person
         report = plain(report)
         (self.out / "hosts.json").write_text(json.dumps(report, indent=2, ensure_ascii=False) + "\n")
@@ -569,6 +595,9 @@ class Record(mac_run.Run):
                 out.write("```\n" + "\n".join(lines) + "\n```\n")
         if not report["app"]:
             raise Failed("no connection of the app was recorded, so the record proves nothing")
+        print(f"connections to the local port a message named: {len(self.probed)} {sorted(set(self.probed))}")
+        if self.probed:
+            raise Failed("a message made the app connect to a local port")
         if outside:
             raise Failed("hosts outside mac/hosts.txt: " + ", ".join(sorted(outside)))
         if self.person:
@@ -581,6 +610,7 @@ class Record(mac_run.Run):
         self.new_keychain()
         self.server()
         self.seed()
+        self.probe()
         if not self.ui("windows"):
             raise Failed("the list of windows is empty, so nothing can be driven")
         self.watching = True

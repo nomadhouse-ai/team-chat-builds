@@ -408,14 +408,14 @@ class Record(mac_run.Run):
         self.seeder = secrets.token_hex(32)
         self.wait(30, lambda: sh(self.cli, "channels", "list", check=False, env=dict(
             os.environ, BUZZ_RELAY_URL=f"https://{HOSTS[0]}", BUZZ_PRIVATE_KEY=self.seeder)).returncode == 0)
-        self.buzz("users", "set-profile", "--name", "t548", "--avatar", AVATAR)
+        self.buzz("users", "set-profile", "--name", "Seeder", "--avatar", AVATAR)
         picture = self.work / "ours.png"
         picture.write_bytes(png())
         self.channel("t548-ours", [
             ("A pull request: https://github.com/block/buzz-app/pull/1",),
             ("Our own picture", "--file", picture),
         ])
-        self.channel("t548", [
+        self.channel("t548-links", [
             ("A page: https://www.wikipedia.org/",),
             ("A picture: ![logo](https://www.python.org/static/img/python-logo.png)",),
             (f"![](http://127.0.0.1:{PROBE_PORT}/a.mp4) ![](http://127.0.0.1:{PROBE_PORT}/a.png)",),
@@ -514,11 +514,17 @@ class Record(mac_run.Run):
         if stopped:
             self.person.append(f"Sign-in could not be driven: stopped at {stopped}.")
 
+    def close_tours(self):
+        """A card that introduces something new covers the view, and the app hides a web view under it."""
+        for _ in range(10):
+            if not self.click("Next", "Got it", "Stay messy", wait=3):
+                return
+
     def open_channel(self, name, message):
         """Open a channel and make sure its messages are on screen: nothing is fetched for what is not."""
         if not self.click(name, "#" + name, wait=30):
             self.person.append(f"The channel {name} could not be opened by its name.")
-        self.ui("escape")  # a tour of the sidebar stands over the messages
+        self.close_tours()
         self.until(45, lambda: False, name)
         said = self.look("channel-" + name)
         if message not in said:
@@ -539,7 +545,10 @@ class Record(mac_run.Run):
                 self.look("settings-" + page.lower().replace(" ", "-"))
             else:
                 missed.append(page)
-        # Last: the page of shortcuts is so long that the screen cannot be read while it is shown.
+        # Last: the page of shortcuts is so long that the screen cannot be read while it is shown. The
+        # plugins page before it leaves Settings, so they are opened again.
+        self.ui("menu", "Buzz", "NomadHub", "Settings…")
+        self.until(6, lambda: False, "ui")
         if self.click("Shortcuts", wait=8):
             self.shot("settings-shortcuts")
         else:
@@ -550,6 +559,7 @@ class Record(mac_run.Run):
         self.until(6, lambda: False, "ui")
 
     def dashboard(self):
+        self.close_tours()
         if not self.click("Дашборд", "Дашборд NomadHouse", wait=40):
             self.person.append("The dashboard entry was not found.")
         self.look("dashboard")
@@ -632,7 +642,7 @@ class Record(mac_run.Run):
             if "Image unavailable" in self.open_channel("t548-ours", "Our own picture"):
                 self.person.append("A picture of our own or a ready avatar did not show.")
             self.phase("a channel with an outside link and picture")
-            self.open_channel("t548", "A page:")
+            self.open_channel("t548-links", "A page:")
             self.phase("settings")
             self.settings()
             self.phase("the dashboard")

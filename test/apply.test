@@ -1099,14 +1099,8 @@ class AndroidWorkflow(unittest.TestCase):
         self.assertIn("same_list", lines[:build])
         self.assertIn("same_list", lines[build:])
 
-    def test_the_attest_job_counts_for_itself(self):
-        job = self.jobs["android-attest"]
-        steps = re.split(r"^      - ", job.partition("    steps:\n")[2], flags=re.M)[1:]
-        self.assertIn('[ "$GITHUB_REF" = "refs/heads/main" ]', steps[0])
-        self.assertIn("sha256sum NomadHub.apk", job)
-        self.assertIn("cmp - SHA256SUMS", job)
-        self.assertNotIn("cat SHA256SUMS", job)
-        self.assertNotIn("sha256sum --strict -c", job)
+    def test_attest_stops_on_any_ref_but_main_and_counts_the_sums_itself(self):
+        check_attest(self, self.jobs["android-attest"], ["NomadHub.apk"])
 
     def test_our_tests_fail_before_the_layer_and_pass_after_it(self):
         job = self.jobs["android-build"]

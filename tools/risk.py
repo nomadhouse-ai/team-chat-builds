@@ -19,7 +19,8 @@ PATHS = {
     "rights": r"(?i)entitlements[^/]*$|(Info\.plist|AndroidManifest\.xml|\.xcconfig|PrivacyInfo\.xcprivacy)$|"
     r"tauri[^/]*\.conf[^/]*$|/capabilities/",
     "dependencies": r"(^|/)(Cargo\.(toml|lock)|package\.json|pnpm-lock\.yaml|pubspec\.(yaml|lock)|Podfile(\.lock)?|"
-    r"Package\.(swift|resolved)|(build|settings)\.gradle(\.kts)?|gradle-wrapper\.properties|rust-toolchain\.toml)$",
+    r"Package\.(swift|resolved)|(build|settings)\.gradle(\.kts)?|gradle-wrapper\.properties|verification-metadata\.xml|"
+    r"rust-toolchain\.toml)$",
     "build scripts": r"(^|/)(build\.rs|[Jj]ustfile|Makefile|Fastfile|Rakefile|Gemfile|Podfile|Package\.swift|"
     r"Dockerfile|CMakeLists\.txt|gradlew(\.bat)?|\.npmrc|\.pnpmfile\.cjs|pnpm-workspace\.yaml|"
     r"rust-toolchain(\.toml)?|[^/]*\.config\.(js|cjs|mjs|ts|cts|mts)|[^/]*\.podspec)$|"

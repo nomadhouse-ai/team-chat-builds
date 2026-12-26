@@ -119,7 +119,8 @@ the version is `X.Y.(Z×100+release)`, so 1.0.22 gives 1.0.2201.
 A message must not make the Mac app fetch anything from a host its author chose: our bots write in the chat
 and read mail and pages from outside, so an address in a message could carry something private away without a
 click. Link previews are off until a person turns them on in Manage plugins, and the pictures the app may load
-are listed in `mac/layer.json` (`csp`). A player loads from this computer only the app's own listener; the policy
+are listed in `mac/layer.json` (`csp`). A message's picture or video from elsewhere shows as its address, a link
+the reader may open (`mac/files/src/features/messages/outside-media.tsx`). A player loads from this computer only the app's own listener; the policy
 cannot say that, so the patch does. The build stops when upstream changes its content policy.
 
 After the build, `mac-run` starts the app on another fresh machine with a key made there (`tools/mac_run.py`):

@@ -46,11 +46,11 @@ jobs:
         working-directory: ${{ runner.temp }}/upstream
         run: |
           if pnpm exec vitest run src/features/messages/follow-up-persistence src/features/messages/use-media-element-source \
-            -t 'nomadhub:' > "$RUNNER_TEMP/red-pages.log" 2>&1; then
+            src/features/messages/outside-media -t 'nomadhub:' > "$RUNNER_TEMP/red-pages.log" 2>&1; then
             echo "::error::passed without the patch"; exit 1
           fi
           # The report is coloured even in a file; the colour codes are taken out before reading it.
-          sed $'s/\e\\[[0-9;]*m//g' "$RUNNER_TEMP/red-pages.log" | grep -E "Tests +2 failed" \
+          sed $'s/\e\\[[0-9;]*m//g' "$RUNNER_TEMP/red-pages.log" | grep -E "Tests +3 failed" \
             || { tail -n 60 "$RUNNER_TEMP/red-pages.log"; exit 1; }
       - name: Our tests fail on upstream's code
         if: steps.changes.outputs.build != 'false'
@@ -80,6 +80,7 @@ jobs:
             | sed -e 's/[][\.^$*+?(){}|]/\\&/g' | paste -sd'|' -)
           pnpm exec vitest run src/features/messages/follow-up src/features/messages/QueuedFollowUps \
             src/features/agents/service src/features/relay/threads src/features/messages/use-media-element-source \
+            src/features/messages/outside-media \
             -t "^(?!($skip)\$)" \
             --reporter=default --reporter=json --outputFile="$RUNNER_TEMP/pages.json"
           python3 "$GITHUB_WORKSPACE/tools/mac.py" check-skips "$RUNNER_TEMP/pages.json" \

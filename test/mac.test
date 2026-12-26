@@ -394,6 +394,12 @@ class Settings(Temp):
         self.assertEqual({k: v for k, v in ours.items() if k != "img-src"},
                          {k: v for k, v in theirs.items() if k != "img-src"})
 
+    def test_the_page_draws_pictures_from_the_hosts_the_policy_allows_and_no_other(self):
+        code = (LAYER / "files/src/features/messages/outside-media.tsx").read_text()
+        listed = re.findall(r'^  "([^"]+)",$', code.partition("new Set([")[2].partition("]);")[0], re.M)
+        allowed = [s.removeprefix("https://") for s in layer_list()["csp"]["img-src"] if s.startswith("https://")]
+        self.assertEqual(listed, allowed)
+
     def test_a_changed_upstream_policy_stops_the_build(self):
         upstream = layer_list()["csp"]["upstream"]
         for changed in (upstream.replace("img-src 'self'", "img-src * 'self'"), upstream + "; font-src https:",

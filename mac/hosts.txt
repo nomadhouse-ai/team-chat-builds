@@ -15,3 +15,10 @@ raw.githubusercontent.com:443      # pictures in GitHub cards
 avatars.githubusercontent.com:443  # authors' pictures in GitHub cards
 user-images.githubusercontent.com:443          # pictures in GitHub cards
 private-user-images.githubusercontent.com:443  # pictures in GitHub cards
+
+# Asked by our dashboard page, not by the app: only when a person opens it, and no message can steer them.
+# If the dashboard ever serves these itself, the lines go.
+fonts.googleapis.com:443           # the styles of the page's fonts
+fonts.gstatic.com:443              # the font files
+unpkg.com:443                      # React and Babel for the page, each held by its hash
+static.cloudflareinsights.com:443  # Cloudflare's statistics of the page

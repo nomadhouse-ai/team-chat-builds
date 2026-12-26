@@ -642,7 +642,10 @@ class Record(mac_run.Run):
             if "Image unavailable" in self.open_channel("t548-ours", "Our own picture"):
                 self.person.append("A picture of our own or a ready avatar did not show.")
             self.phase("a channel with an outside link and picture")
-            self.open_channel("t548-links", "A page:")
+            said = self.open_channel("t548-links", "A page:")
+            for address in ("https://www.python.org/static/img/python-logo.png", f"https://127.0.0.1:{PROBE_PORT}/b.mp4"):
+                if address not in said:
+                    self.person.append(f"The address {address} was not shown in place of what it names.")
             self.phase("settings")
             self.settings()
             self.phase("the dashboard")

@@ -177,3 +177,59 @@ index 25fbe2d..555f822 100644
    if (!current) return { src: undefined, unavailable: current === null };
    // `buzz-media` carries the encoded relay URL as its whole path.
    return {
+diff --git a/src/features/messages/MessageAttachments.tsx b/src/features/messages/MessageAttachments.tsx
+index 74c2f8b..972cd5e 100644
+--- a/src/features/messages/MessageAttachments.tsx
++++ b/src/features/messages/MessageAttachments.tsx
+@@ -26,6 +26,7 @@ import { isNativeMediaSource, isProxySource } from "./attachment-source";
+ import { AudioAttachment } from "./AudioAttachment";
+ import { CollapsibleMediaGroup } from "./CollapsibleMediaGroup";
+ import { mediaGroupKey, type MediaSeek } from "./collapsed-media";
++import { isElsewhere, OutsideMedia } from "./outside-media";
+ import { FileAttachment } from "./FileAttachment";
+ import { MediaAttachment, type MediaPlayback } from "./MediaAttachment";
+ import type { RailItem } from "./PreviewRail";
+@@ -287,6 +288,19 @@ export function MessageAttachments({
+     if (reader && active) quietBriefs(row.id);
+   }, [reader, active, row.id]);
+   if (!groups.length) return null;
++  // NomadHub: what would load from a host the author chose is listed as its address instead.
++  const elsewhere = (item: Attachment) => {
++    const url = safeMessageUrl(item.url);
++    return (
++      !!url &&
++      (item.kind === "image" || item.kind === "video") &&
++      isElsewhere(url, attachmentMedia(url))
++    );
++  };
++  const shown = groups.map((group) => {
++    const left = group.filter((item) => !elsewhere(item));
++    return left.length === group.length ? group : left;
++  });
+   const openReview = onOpenMediaReview
+     ? {
+         onOpenReview: (item: Attachment, seconds: number) =>
+@@ -296,7 +310,7 @@ export function MessageAttachments({
+             seconds,
+             row.replyCount > 0 ||
+               (!!row.threadRootId && row.threadRootId !== row.id),
+-            row.attachments,
++            row.attachments.filter((one) => !elsewhere(one)),
+           ),
+       }
+     : {};
+@@ -470,7 +484,13 @@ export function MessageAttachments({
+       onEmptied={onMedia}
+       onError={onMedia}
+     >
+-      {groups.map(groupOf)}
++      {shown.filter((group) => group.length).map(groupOf)}
++      <OutsideMedia
++        urls={groups
++          .flat()
++          .filter(elsewhere)
++          .flatMap((item) => safeMessageUrl(item.url) ?? [])}
++      />
+     </div>
+   );
+ }

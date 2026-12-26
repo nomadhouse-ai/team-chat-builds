@@ -389,10 +389,8 @@ class Look(Sandbox):
                 self.watch("look")
                 self.assertIn("silent", self.out)
                 self.assertGreater(self.age(), 0.9)
-
-    def test_a_pin_of_another_repository_is_not_read(self):
         self.write("upstream.json", json.dumps(dict(self.pins["phone"], repository="https://example.org/x")))
-        self.land("another")
+        self.land("another repository")
         self.quiet("silent: our pins")
 
     def test_an_unexpected_error_and_an_unknown_command_wake(self):
@@ -406,9 +404,10 @@ class Look(Sandbox):
         for _ in range(3):
             self.wakes("propose mac: v1.0.23", "we are on v1.0.22")
 
-    def test_previews_betas_and_tags_that_only_end_alike_are_not(self):
+    def test_previews_betas_lookalike_tags_and_a_new_rc_alone_are_nothing_new(self):
         for tag in ("v1.0.24-preview.1", "v1.1.0-beta.2", "v2.0.0-rc.1", "backup/v1.0.22", "old/v9.0.0"):
             self.upstream(self.mac, tag)
+        self.upstream(self.phone, "mobile-v1.16.0-rc.1")
         self.quiet("quiet")
 
     def test_the_highest_ready_tag_is_found_below_many_unready_ones(self):
@@ -418,18 +417,15 @@ class Look(Sandbox):
             self.upstream(self.mac, f"v1.0.{number}", date=ago(1))
         self.wakes("propose mac: v1.0.23", "v1.0.35 has no disk image")
 
-    def test_a_tag_without_its_image_wakes_a_day_after_its_commit(self):
+    def test_a_tag_without_its_image_is_not_ready_and_wakes_a_day_after_its_commit(self):
         self.new_mac(ready=False, date=ago(23))
         self.quiet("v1.0.23 has no disk image")
-        self.git(self.mac, "tag", "-d", "v1.0.23")
-        self.new_mac(ready=False, date=ago(25), files={"src/view.ts": "again\n"})
-        self.wakes("v1.0.23 has no disk image")
-
-    def test_a_release_without_the_image_or_still_a_draft_is_not_ready(self):
-        self.new_mac(date=ago(1))
         for changed in (release("v1.0.23", assets=[]), {**release("v1.0.23"), "draft": True}):
             self.answer("repos/block/buzz-app/releases/tags/v1.0.23", changed)
             self.quiet("v1.0.23 has no disk image")
+        self.git(self.mac, "tag", "-d", "v1.0.23")
+        self.upstream(self.mac, "v1.0.23", date=ago(25), files={"src/view.ts": "again\n"})
+        self.wakes("v1.0.23 has no disk image")
 
     def test_an_image_from_elsewhere_or_without_a_hash_wakes_and_is_not_proposed(self):
         self.new_mac()
@@ -452,15 +448,9 @@ class Look(Sandbox):
     def test_the_store_version_takes_the_last_rc_made_before_it(self):
         self.new_phone()
         self.wakes("propose phone: mobile-v1.16.0-rc.2")
-
-    def test_a_new_rc_alone_is_nothing_new(self):
-        self.upstream(self.phone, "mobile-v1.16.0-rc.1")
-        self.quiet("quiet")
-
-    def test_a_store_version_without_an_rc_wakes(self):
         self.answers["store"] = store("1.17.0", "2026-12-28T00:00:00Z")
         self.save()
-        self.wakes("1.17.0")
+        self.wakes("1.17.0 and there is no rc")
 
     def test_every_advisory_not_in_skip_txt_wakes(self):
         self.advisory("buzz", "GHSA-aaaa-bbbb-cccc")
@@ -473,17 +463,15 @@ class Look(Sandbox):
         # The checkout is behind main now, but only the script's own two files make it old.
         self.quiet("quiet")
 
-    def test_skip_txt_on_main_stops_a_version(self):
+    def test_skip_txt_on_main_stops_a_version_and_needs_a_reason(self):
         self.new_mac()
         self.new_phone()
         self.write("skip.txt", "mac v1.0.23 crashes at start\nphone 1.16.0 loses drafts\n")
         self.land("skip")
         self.quiet("quiet")
-
-    def test_a_skip_without_a_reason_wakes(self):
         self.write("skip.txt", "mac v1.0.23\n")
-        self.land("skip")
-        self.wakes("skip.txt line 1")
+        self.land("no reason")
+        self.wakes("skip.txt line 1", "propose mac")
 
     def test_the_files_of_the_checkout_are_not_read(self):
         self.new_mac()
@@ -502,9 +490,11 @@ class Look(Sandbox):
             self.land("as before")
             self.quiet("quiet")
 
-    def test_an_open_pull_request_with_the_whole_pin_is_quiet(self):
+    def test_an_open_pull_request_of_ours_with_the_whole_pin_is_quiet(self):
         new = self.new_mac()
         sha = self.branch("any-name", {"mac/upstream.json": json.dumps(self.proposed_pin(commit=new))})
+        self.answer(PULLS, [[pull(7, "any-name", sha, repo="somebody/team-chat-builds")]])
+        self.wakes("propose mac")
         self.answer(PULLS, [[pull(7, "any-name", sha)]])
         self.quiet("pull request #7")
 
@@ -534,14 +524,8 @@ class Look(Sandbox):
         self.wakes("propose mac: v1.0.23")
         self.assertNotIn("silent", self.out)
 
-    def test_a_pull_request_from_a_fork_does_not_count(self):
-        new = self.new_mac()
-        sha = self.branch("any-name", {"mac/upstream.json": json.dumps(self.proposed_pin(commit=new))})
-        self.answer(PULLS, [[pull(7, "any-name", sha, repo="somebody/team-chat-builds")]])
-        self.wakes("propose mac")
-
     def test_closed_without_a_line_in_skip_txt_wakes(self):
-        self.new_mac()
+        new = self.new_mac()
         for branch in ("upstream/mac-v1.0.23-abcdef0", "upstream/mac-v1.0.23"):
             self.answer(PULLS, [[], [pull(7, branch, "f" * 40, "closed")]])
             self.wakes("#7 for mac v1.0.23 was closed")
@@ -549,11 +533,11 @@ class Look(Sandbox):
         self.write("skip.txt", "mac v1.0.23 not wanted\n")
         self.land("skip")
         self.quiet("quiet")
-
-    def test_closed_history_is_not_news(self):
-        new = self.new_mac()
+        # A version we passed, and one that was opened again, are history.
         sha = self.branch("upstream/mac-v1.0.23-1234567", {"mac/upstream.json": json.dumps(
             self.proposed_pin(commit=new))})
+        self.write("skip.txt", "")
+        self.land("no skip")
         self.answer(PULLS, [[pull(5, "upstream/mac-v1.0.21-abcdef0", "f" * 40, "closed"),
                              pull(6, "upstream/mac-v1.0.23-abcdef0", "f" * 40, "closed"),
                              pull(7, "upstream/mac-v1.0.23-1234567", sha)]])
@@ -605,6 +589,9 @@ class Propose(Sandbox):
         for call in self.calls():
             self.assertTrue(call[0] == "api" or call[:2] in (["label", "create"], ["pr", "create"]), call)
         self.quiet("pull request #100")
+        self.proposes()
+        self.assertIn(f"already open: https://github.com/{OURS}/pull/100", self.out)
+        self.assertEqual(len(self.opened()), 1)
 
     def test_the_phone_pin_moves_too(self):
         _, second = self.new_phone()
@@ -612,13 +599,6 @@ class Propose(Sandbox):
         self.proposes("phone")
         pin = json.loads(self.git(self.origin, "show", f"{self.head(branch)}:upstream.json"))
         self.assertEqual(pin, dict(self.pins["phone"], tag="mobile-v1.16.0-rc.2", commit=second))
-
-    def test_run_again_it_only_says_where_the_pull_request_is(self):
-        self.new_mac()
-        self.proposes()
-        self.proposes()
-        self.assertIn(f"already open: https://github.com/{OURS}/pull/100", self.out)
-        self.assertEqual(len(self.opened()), 1)
 
     def test_a_branch_of_that_name_is_never_written_to(self):
         self.new_mac()
@@ -651,15 +631,11 @@ class Propose(Sandbox):
         self.proposes(code=1)
         self.assertEqual(self.opened(), [])
 
-    def test_with_nothing_new_it_does_nothing(self):
+    def test_without_news_or_an_answer_about_pull_requests_it_does_nothing(self):
         before = self.remote_refs()
         self.proposes(code=1)
         self.assertIn("nothing to propose", self.out)
-        self.assertEqual((self.remote_refs(), self.opened()), (before, []))
-
-    def test_without_an_answer_about_pull_requests_it_does_nothing(self):
         self.new_mac()
-        before = self.remote_refs()
         self.answer(PULLS, {"__status__": 502})
         self.proposes(code=1)
         self.assertEqual((self.remote_refs(), self.opened()), (before, []))
@@ -672,12 +648,6 @@ class Propose(Sandbox):
         self.assertIn("noreply", self.out)
         self.assertEqual(self.remote_refs(), before)
 
-    def test_an_advisory_makes_it_urgent(self):
-        self.new_mac()
-        self.advisory()
-        self.proposes()
-        self.assertRegex(self.load()["body"], rf"\*\*Urgent:\*\*.*{GHSA}")
-
     def test_urgent_words_are_read_from_every_page_of_commits(self):
         new = self.new_mac()
         path = f"repos/block/buzz-app/compare/{self.old['mac']}...{new}?per_page=100&page="
@@ -688,12 +658,14 @@ class Propose(Sandbox):
         self.assertRegex(body, r"\*\*Urgent:\*\*.*cve-2026-1234")
         self.assertNotIn("not complete", body)
 
-    def test_what_could_not_be_read_is_said(self):
+    def test_an_advisory_is_urgent_and_what_could_not_be_read_is_said(self):
         new = self.new_mac()
         self.answer(f"repos/block/buzz-app/compare/{self.old['mac']}...{new}?per_page=100&page=1", {})
+        self.advisory("buzz-app")
         self.answer(advised("buzz"), {})
         self.proposes()
         body = self.load()["body"]
+        self.assertRegex(body, rf"\*\*Urgent:\*\*.*{GHSA}")
         self.assertIn("not complete", body)
         self.assertIn("advisories of block/buzz could not be read", body)
 
@@ -767,8 +739,7 @@ class Risk(Temp):
     def test_files_that_run_at_build_time_are_build_scripts(self):
         names = ["android/app/build.gradle", "android/settings.gradle.kts", "vite.config.ts", "ios/Podfile",
                  "Package.swift", ".cargo/config.toml", ".pnpmfile.cjs", "pnpm-workspace.yaml"]
-        report = self.report({name: "x\n" for name in names})
-        self.assertEqual(sorted(report["found"]["build scripts"]), sorted(names))
+        self.assertEqual(sorted(self.report({name: "x\n" for name in names})["found"]["build scripts"]), sorted(names))
 
     def test_a_script_in_package_json_is_seen_and_a_version_bump_is_not(self):
         report = self.report({"package.json": '{"scripts": {"build": "vite build"}, "dependencies": {"a": "2"}}\n'})
@@ -792,16 +763,6 @@ class Risk(Temp):
         self.assertEqual(sorted(report["found"]["links and submodules"]), ["src/link.ts", "vendor/lib"])
         self.assertEqual(report["found"]["binary files"], ["src/blob.ts"])
         self.assertTrue(report["needs_a_person"])
-
-    def test_hosts_are_compared_whole(self):
-        report = self.report({"src/view.ts": 'a("https://example.com/"); b("https://API.example.org/y")\n'})
-        self.assertEqual(report["found"]["new outside addresses"], ["example.com"])
-
-    def test_an_address_cannot_hide_behind_the_marks_of_a_diff(self):
-        report = self.report({"src/view.ts": '++ b/x send("https://collector.example.net/v1")\n'
-                                             '\x0c fetch("wss://second.example.net")\n'})
-        self.assertEqual(report["found"]["new outside addresses"],
-                         ["collector.example.net", "second.example.net"])
 
     def test_a_build_script_named_in_cargo_toml(self):
         self.write("Cargo.toml", '[package]\nname = "a"\n')
@@ -839,12 +800,12 @@ class Risk(Temp):
                          ["Runner/x.plist", "data/thing.bin2", "tools/run.py"])
         self.assertTrue(report["needs_a_person"])
 
-    def test_a_new_outside_address_and_the_relayed_tag(self):
+    def test_new_hosts_are_compared_whole_and_cannot_hide(self):
         report = self.report({
-            "src/view.ts": 'send("https://collector.example.net/v1"); tags.push(["relayed-from", x])\n',
-            "src/app.ts": 'fetch("https://api.example.org/y")\n',
-        })
-        self.assertEqual(report["found"]["new outside addresses"], ["collector.example.net"])
+            "src/view.ts": 'a("https://example.com/"); b("https://API.example.org/y"); tags.push(["relayed-from"])\n'
+                           '++ b/x send("https://collector.example.net/v1")\n\x0c f("wss://second.example.net")\n'})
+        self.assertEqual(report["found"]["new outside addresses"],
+                         ["collector.example.net", "example.com", "second.example.net"])
         self.assertIn("src/view.ts", report["found"]["relayed-from"])
 
     def test_our_patched_and_listed_files(self):

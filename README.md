@@ -99,6 +99,7 @@ git clone -c watch.own=true -c user.name=NAME -c user.email=NOREPLY https://gith
 ```
 
 It uses the `gh` and git sign-in of that Mac, and keeps what it remembers next to the checkout.
+Whoever is woken runs `look` again, which also prints what woke, and then `propose`.
 
 | Command | What it does |
 |---|---|

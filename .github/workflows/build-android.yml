@@ -78,21 +78,29 @@ jobs:
         run: |
           flutter build apk --config-only --release --no-pub
           python3 "$GITHUB_WORKSPACE/tools/layer.py" check-wrapper "$PWD"
-          list=android/gradle/verification-metadata.xml
-          cp "$list" "$RUNNER_TEMP/list.xml"
-          python3 "$GITHUB_WORKSPACE/tools/layer.py" tamper "$PWD"
-          if (cd android && ./gradlew --no-daemon help) > "$RUNNER_TEMP/tamper.log" 2>&1; then
+          # The refusal is tried on a copy: the list the release build reads is never written.
+          copy="$RUNNER_TEMP/tampered"
+          cp -a "$PWD" "$copy"
+          python3 "$GITHUB_WORKSPACE/tools/layer.py" tamper "$copy"
+          if (cd "$copy/android" && ./gradlew --no-daemon help) > "$RUNNER_TEMP/tamper.log" 2>&1; then
             echo "::error::Gradle accepted a changed sum"; exit 1
           fi
           grep -F "Dependency verification failed" "$RUNNER_TEMP/tamper.log" || { tail -n 60 "$RUNNER_TEMP/tamper.log"; exit 1; }
-          cp "$RUNNER_TEMP/list.xml" "$list"
+          rm -rf "$copy"
       - name: Build the release APK without signing
         if: steps.changes.outputs.build != 'false'
         working-directory: ${{ runner.temp }}/upstream
-        run: >-
-          flutter build apk --release --no-pub --target-platform android-arm,android-arm64
-          --build-name="$VERSION" --build-number="$BUILD_NUMBER"
-          --dart-define-from-file="$RUNNER_TEMP/defines.json"
+        run: |
+          # The list in the tree is this commit's, before the release build and after it.
+          same_list() {
+            git -C "$GITHUB_WORKSPACE" show "$GITHUB_SHA:mobile/files/android/gradle/verification-metadata.xml" |
+              cmp - android/gradle/verification-metadata.xml
+          }
+          same_list
+          flutter build apk --release --no-pub --target-platform android-arm,android-arm64 \
+            --build-name="$VERSION" --build-number="$BUILD_NUMBER" \
+            --dart-define-from-file="$RUNNER_TEMP/defines.json"
+          same_list
       - name: Check lock files and the app
         if: steps.changes.outputs.build != 'false'
         run: |

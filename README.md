@@ -63,8 +63,8 @@ Dart dependencies are locked by upstream. Upstream holds nothing of Gradle's, so
 | Sum of `gradle-wrapper.jar`, which Flutter puts in place | `android.wrapper_sha256` in `mobile/layer.json` |
 
 The sums say that a build gets the same files as the day the list was written, not that those files are
-good. Before the real build, CI changes one sum and requires Gradle to stop. The build never writes the
-list.
+good. Before the real build, CI changes one sum in a copy of the tree and requires Gradle to stop. The
+build never writes the list, and the release build compares it with the commit's file before and after.
 
 There are no Gradle lock files. With them in strict mode the build refused
 `kotlin-stdlib-common`, which the lock writer had left out of `releaseRuntimeClasspath`; with that module

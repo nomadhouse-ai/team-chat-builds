@@ -362,15 +362,15 @@ WRAPPER = "android/gradle/wrapper/gradle-wrapper.jar"
 
 
 def string_values(table, name):
-    """Every variant's value of one string resource, from `aapt2 dump resources`."""
+    """(variant, value) of one string resource in every variant, from `aapt2 dump resources`."""
     values, inside = [], False
     for line in table.splitlines():
         if line.lstrip().startswith(("resource ", "type ")):
             inside = line.split()[-1] == f"string/{name}"
-        elif inside and (found := re.fullmatch(r'\s+\([^)]*\) "(.*)"', line)):
-            values.append(found[1])
+        elif inside and (found := re.fullmatch(r'\s+\(([^)]*)\) "(.*)"', line)):
+            values.append((found[1], found[2]))
         elif inside:
-            values.append(None)  # Not a plain string: whatever it is, it is not ours.
+            values.append((None, None))  # Not a plain string: whatever it is, it is not ours.
     return values
 
 
@@ -453,8 +453,12 @@ def check_apk(apk, build_number, pin, layer, aapt2):
         table = dump("resources")
         for setting, resource in FIREBASE_RESOURCES.items():
             found = string_values(table, resource)
-            if not found or set(found) != {values[setting]}:
-                problems.append(f"{apk.name}: resource {resource} is {found}, expected {values[setting]!r}")
+            # One value without a qualifier, for every Android version; no variant may differ from it.
+            if [variant for variant, _ in found].count("") != 1 or any(value != values[setting] for _, value in found):
+                problems.append(
+                    f"{apk.name}: resource {resource} is {found} (variant, value), expected {values[setting]!r} "
+                    "without a qualifier and in every variant"
+                )
     if problems:
         raise Refused("\n".join(problems))
     print(f"apk: {want['identifier']} {version(pin)} ({build_number}), {', '.join(abis)}")

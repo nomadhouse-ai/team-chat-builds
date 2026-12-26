@@ -118,3 +118,62 @@ index 0e559a8..b82a6fe 100644
            ...followUpMessage(session, saved),
          };
        });
+diff --git a/crates/plugin-manager/src/lib.rs b/crates/plugin-manager/src/lib.rs
+index 68083c3..513e3bd 100644
+--- a/crates/plugin-manager/src/lib.rs
++++ b/crates/plugin-manager/src/lib.rs
+@@ -970,7 +970,6 @@ fn enabled_by_default(id: &str) -> bool {
+             | "buzz.relay-staff"
+             | "buzz.typesafe"
+             | "buzz.plugin-development"
+-            | "buzz.web-previews"
+     ) || org_plugins()
+         .iter()
+         .any(|plugin| plugin.manifest.id == id && plugin.enabled_by_default)
+diff --git a/src/bundled/index.ts b/src/bundled/index.ts
+index ad7cd64..ec334c9 100644
+--- a/src/bundled/index.ts
++++ b/src/bundled/index.ts
+@@ -180,7 +180,7 @@ export const bundledPlugins: readonly BundledPlugin[] = [
+   {
+     manifest: { ...linkPreviewsManifest, apiVersion: 1 },
+     module: linkPreviews,
+-    enabledByDefault: true,
++    enabledByDefault: false,
+   },
+   {
+     manifest: { ...channelsManifest, apiVersion: 1 },
+diff --git a/src/features/messages/use-media-element-source.ts b/src/features/messages/use-media-element-source.ts
+index 25fbe2d..555f822 100644
+--- a/src/features/messages/use-media-element-source.ts
++++ b/src/features/messages/use-media-element-source.ts
+@@ -31,6 +31,18 @@ function subscribe(listener: () => void) {
+   };
+ }
+ 
++/** A message's author chooses its media address, and the content policy has to
++ * let players reach this computer for the listener above. Only the address the
++ * listener gave may be loaded from here. */
++function onThisComputer(source: string): boolean {
++  try {
++    const { hostname } = new URL(source);
++    return ["127.0.0.1", "localhost", "[::1]"].includes(hostname);
++  } catch {
++    return false;
++  }
++}
++
+ /** A media element's `src` for `source`. A native relay source waits for the
+  * listener's address; without a listener it is `unavailable`, which callers
+  * show as failed playback. `buzz-media` is no fallback: its reads cannot be
+@@ -41,7 +53,9 @@ export function useMediaElementSource(source: string | undefined): {
+ } {
+   const current = useSyncExternalStore(subscribe, snapshot, snapshot);
+   if (!source || !isNativeMediaSource(source))
+-    return { src: source, unavailable: false };
++    return source && onThisComputer(source)
++      ? { src: undefined, unavailable: true }
++      : { src: source, unavailable: false };
+   if (!current) return { src: undefined, unavailable: current === null };
+   // `buzz-media` carries the encoded relay URL as its whole path.
+   return {

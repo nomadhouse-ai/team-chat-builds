@@ -180,16 +180,33 @@ def build_env(layer):
     }
 
 
+def picture_policy(spec):
+    return "img-src " + " ".join(spec["csp"]["img-src"])
+
+
+def content_policy(tree, spec):
+    """Upstream's content policy with our picture sources: a message must not make the app fetch from a host its
+    author chose. A changed upstream line stops the build, so a new version cannot widen the policy unseen."""
+    theirs = json.loads((tree / "src-tauri/tauri.conf.json").read_text())["app"]["security"]["csp"]
+    if theirs != spec["csp"]["upstream"]:
+        raise Refused("src-tauri/tauri.conf.json: upstream changed its content policy; read it, then update mac/layer.json")
+    return "; ".join(picture_policy(spec) if part.startswith("img-src ") else part for part in theirs.split("; "))
+
+
 def config(tree, layer):
     """What `tauri build --config` adds to upstream's own settings."""
-    app = load(layer)["app"]
+    spec = load(layer)
+    app = spec["app"]
     env = build_env(layer)
     windows = json.loads((tree / "src-tauri/tauri.macos.conf.json").read_text())["app"]["windows"]
     return {
         "productName": app["name"],
         "version": version(layer),
         "identifier": app["identifier"],
-        "app": {"windows": [dict(window, title=app["name"]) for window in windows]},
+        "app": {
+            "windows": [dict(window, title=app["name"]) for window in windows],
+            "security": {"csp": content_policy(tree, spec)},
+        },
         "bundle": {"createUpdaterArtifacts": False},
         "plugins": {
             "updater": {
@@ -261,6 +278,7 @@ def check_app(app, dist, layer):
         "update address": env["BUZZ_UPDATER_ENDPOINT"],
         "update key": env["BUZZ_UPDATER_PUBLIC_KEY"],
         "server": relay,
+        "picture policy": picture_policy(spec),
     }.items():
         if value.encode() not in code:
             problems.append(f"{main.name}: our {label} is not compiled in")

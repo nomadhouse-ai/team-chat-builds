@@ -103,6 +103,11 @@ function run(argv) {
     events.keyCode(36);
     return JSON.stringify({ found: 1 });
   }
+  if (command === "escape") {
+    // Closes a dialog without reading it: reading a very long page can stop answering.
+    Application("System Events").keyCode(53);
+    return JSON.stringify({ found: 1 });
+  }
   if (command === "menu") {
     const process = Application("System Events").processes.byName(rest[0]);
     process.frontmost = true;

@@ -1,6 +1,6 @@
 # team-chat-builds
 
-Builds our team chat apps, NomadHub, from [block/buzz-mobile](https://github.com/block/buzz-mobile) (iPhone, Android)
+Builds our team chat apps, NomadHub, from [block/buzz-mobile](https://github.com/block/buzz-mobile) (iPhone)
 and [block/buzz-app](https://github.com/block/buzz-app) (Mac), both Apache-2.0, and a thin layer of our own.
 Not affiliated with Block. No upstream code is stored here, beyond the lines our patches quote.
 
@@ -42,59 +42,6 @@ gh attestation verify NomadHub.app.zip --repo nomadhouse-ai/team-chat-builds \
 
 To change the icon, replace the three PNG files in `mobile/files/ios/Runner/Assets.xcassets/AppIcon.appiconset/`
 (light, dark, tinted): 1024×1024, no alpha. The launch image and the welcome pictures are in `mobile/files/` too.
-
-## Android
-
-`mobile/layer.json` has an `android` section: what this build adds to the shared layer, and its own
-patch `mobile/android.patch`. `.github/workflows/build-android.yml` builds an unsigned release APK
-(`arm64-v8a` and `armeabi-v7a`). An APK installed from a link does not update itself, so urgent
-fixes are not promised on Android; a later Google Play release needs an AAB as well.
-
-Notifications need four Firebase values (`android.firebase` in `mobile/layer.json`). They are not
-secret. While they are empty the APK is built without notifications and gets no provenance note, so
-it cannot be signed. The signing key is never in this repository.
-
-Dart dependencies are locked by upstream. Upstream holds nothing of Gradle's, so this layer does:
-
-| What | Where |
-|---|---|
-| SHA-256 of everything Gradle downloads: plugins, libraries, their description files | `mobile/files/android/gradle/verification-metadata.xml`, strict |
-| Sum of the Gradle distribution | the wrapper properties, set in `mobile/layer.json` |
-| Sum of `gradle-wrapper.jar`, which Flutter puts in place | `android.wrapper_sha256` in `mobile/layer.json` |
-
-The sums say that a build gets the same files as the day the list was written, not that those files are
-good. Before the real build, CI changes one sum in a copy of the tree and requires Gradle to stop. The
-build never writes the list, and the release build compares it with the commit's file before and after.
-
-There are no Gradle lock files. With them in strict mode the build refused
-`kotlin-stdlib-common`, which the lock writer had left out of `releaseRuntimeClasspath`; with that module
-left out of the locks, Gradle asked for a description file the list did not have.
-
-### Renew the Gradle list
-
-Needed when a move to a new tag, or anything else, changes what Gradle downloads: the build stops with
-`Dependency verification failed`. It runs upstream's code, so use a machine you can throw away (for example
-a temporary workflow on a temporary branch, deleted afterwards), set up as `build-android.yml` sets up its
-own:
-
-```sh
-python3 tools/layer.py fetch /tmp/upstream && python3 tools/layer.py apply /tmp/upstream --platform android
-python3 tools/layer.py dart-defines > /tmp/defines.json
-cd /tmp/upstream && rm android/gradle/verification-metadata.xml
-flutter pub get --enforce-lockfile && flutter build apk --config-only --release --no-pub
-sha256sum android/gradle/wrapper/gradle-wrapper.jar
-# Flutter's command line decides what gets resolved, so Flutter itself must be the one that writes.
-mv android/gradlew android/gradlew.real
-printf '#!/bin/sh\nexec "$(dirname "$0")/gradlew.real" "$@" --write-verification-metadata sha256\n' \
-  > android/gradlew && chmod +x android/gradlew
-flutter build apk --release --no-pub --target-platform android-arm,android-arm64 \
-  --dart-define-from-file=/tmp/defines.json
-mv android/gradlew.real android/gradlew
-```
-
-Copy the list into `mobile/files/android/gradle/` and the wrapper's sum into `mobile/layer.json`, and read
-the difference in the pull request: a name you do not know, or a new sum for an old version, needs a
-reason. CI then builds on a fresh machine with the list in force.
 
 ## Mac
 
@@ -138,6 +85,23 @@ gh workflow run trial-mac.yml -f dmg_url=ADDRESS -f dmg_sha256=SHA256
 
 The address is masked in the log. The report (`report.json`) lists what was checked, what macOS asked, and the
 steps a person still has to do.
+
+## What the Mac app talks to
+
+`net-mac` records every host NomadHub for Mac reaches on a throwaway machine: start, sign-in with a throwaway
+key, five minutes, a channel with our picture, a ready avatar and a GitHub link, a channel with an outside link
+and picture, the settings pages, the dashboard entry, quitting. Upstream's own
+server (the release ours runs) stands on the same machine as `team.nomadhouse.ai`; everything else is the real
+network. It fails on a host of the app that is not in `mac/hosts.txt`, and when a step could not be driven.
+Start it by hand (required for nothing):
+
+```sh
+gh workflow run net-mac.yml            # or -f run_id=BUILD_MAC_RUN
+```
+
+`tools/mac_net.py` takes every packet of the machine with the process it belongs to (tcpdump), and keeps
+names and ports only. It does not see the name inside QUIC (taken from the DNS answer), nor hosts that only a
+real account, a real message or a click on a page would reach.
 
 ## Which pull requests build what
 

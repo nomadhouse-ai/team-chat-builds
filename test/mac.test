@@ -5,6 +5,8 @@ No network and no upstream code: the upstream tree is faked from the layer.
 Set UPSTREAM_DIR to a checkout of the pinned source to try the real files too.
 """
 import base64
+import ipaddress
+import contextlib
 import hashlib
 import json
 import os
@@ -770,6 +772,156 @@ class Trial(unittest.TestCase):
         read = lines.index('url=$(jq -r .inputs.dmg_url "$GITHUB_EVENT_PATH")')
         self.assertEqual(lines[read + 1], 'echo "::add-mask::$url"')
         self.assertIn('shasum -a 256 -c -', self.text)
+
+
+class Connections(unittest.TestCase):
+    """The record of every host the app talks to (T548): reading tcpdump, whose it is, what is allowed."""
+
+    # Written from parts: a written-out address would look like a server's to the leak scan.
+    ME, DNS, WIKI, CDN, OTHER = (".".join(("10", "0", "0", "2")), ".".join(("10", "0", "0", "1")),
+                                 ".".join(("203", "0", "113", "5")), ".".join(("203", "0", "113", "9")),
+                                 ".".join(("203", "0", "113", "7")))
+
+    def setUp(self):
+        sys.path.insert(0, str(ROOT / "tools"))
+        self.addCleanup(sys.path.pop, 0)
+        import mac_net
+
+        self.net = mac_net
+
+    @staticmethod
+    def ip(source, target, proto, sport, dport, payload=b"", flags=0, sequence=0):
+        if proto == 6:
+            segment = (sport.to_bytes(2, "big") + dport.to_bytes(2, "big") + sequence.to_bytes(4, "big") + bytes(4)
+                       + bytes([5 << 4, flags]) + bytes(6) + payload)
+        else:
+            segment = (sport.to_bytes(2, "big") + dport.to_bytes(2, "big") + (8 + len(payload)).to_bytes(2, "big")
+                       + bytes(2) + payload)
+        source, target = ipaddress.ip_address(source), ipaddress.ip_address(target)
+        if source.version == 4:
+            head = bytes([0x45, 0]) + (20 + len(segment)).to_bytes(2, "big") + bytes(4) + bytes([64, proto, 0, 0])
+        else:
+            head = bytes([0x60, 0, 0, 0]) + len(segment).to_bytes(2, "big") + bytes([proto, 64])
+        return head + source.packed + target.packed + segment
+
+    @staticmethod
+    def printed(packets):
+        """As `tcpdump -k NP -x -tt` prints them."""
+        lines = []
+        for when, meta, raw in packets:
+            lines.append(f"{when}.000000 (en0, {meta}, svc BE, out) IP somewhere.1 > elsewhere.2: whatever")
+            text = raw.hex()
+            for at in range(0, len(text), 32):
+                groups = " ".join(text[at + i : at + i + 4] for i in range(0, len(text[at : at + 32]), 4))
+                lines.append(f"\t0x{at // 2:04x}:  {groups}")
+        return lines
+
+    @staticmethod
+    def hello(name):
+        incoming, outgoing = ssl.MemoryBIO(), ssl.MemoryBIO()
+        client = ssl.create_default_context().wrap_bio(incoming, outgoing, server_hostname=name)
+        with contextlib.suppress(ssl.SSLWantReadError):
+            client.do_handshake()
+        return outgoing.read()
+
+    @staticmethod
+    def answer(name, address):
+        question = b"".join(bytes([len(p)]) + p.encode() for p in name.split(".")) + b"\0\0\1\0\1"
+        record = b"\xc0\x0c\0\1\0\1" + bytes(4) + b"\0\4" + ipaddress.ip_address(address).packed
+        return b"\0\1\x81\x80\0\1\0\1\0\0\0\0" + question + record
+
+    def recorded(self):
+        app, other = "proc Buzz:100", "proc Runner.Worker:7"
+        webkit = "proc com.apple.WebKi:200, eproc Buzz:100"
+        lookup = "proc mDNSResponder:3"
+        hello = self.hello("api.github.com")
+        half = len(hello) // 2
+        me, syn = self.ME, 0x02
+        return self.printed([
+            (10, lookup, self.ip(self.DNS, me, 17, 53, 5000, self.answer("cdn.example.org", self.CDN))),
+            (11, app, self.ip(me, self.WIKI, 6, 5001, 443, flags=syn)),
+            (12, app, self.ip(me, self.WIKI, 6, 5001, 443, hello[half:], flags=0x18, sequence=half)),
+            (12, app, self.ip(me, self.WIKI, 6, 5001, 443, hello[:half], flags=0x18, sequence=0)),
+            (13, app, self.ip(self.WIKI, me, 6, 443, 5001, b"reply", flags=0x18)),
+            (14, webkit, self.ip(me, self.CDN, 17, 5002, 443, b"quic")),
+            (15, other, self.ip(me, self.OTHER, 6, 5003, 443, flags=syn)),
+            (16, "proc git:300", self.ip("fd00::2", "2001:db8::1", 6, 5004, 22, flags=syn)),
+            (17, app, self.ip("127.0.0.1", "127.0.0.1", 6, 5005, 61000, flags=syn)),
+            (18, app, self.ip("127.0.0.1", "127.0.0.1", 6, 5006, 443, flags=syn)),
+            (19, app, self.ip("127.0.0.1", "127.0.0.1", 6, 5006, 443, self.hello("team.nomadhouse.ai"), 0x18)),
+        ])
+
+    def test_reads_what_tcpdump_printed_with_the_link_header_or_without(self):
+        raw = self.ip(self.ME, self.WIKI, 6, 1, 443, flags=2)
+        for prefix in (b"", bytes(14), bytes([2, 0, 0, 0])):
+            [(when, proc, eproc, got)] = list(self.net.packets(self.printed([(5, "proc a b:12", prefix + raw)])))
+            self.assertEqual((when, proc, eproc), (5.0, ("a b", 12), None))
+            self.assertEqual(self.net.parse_ip(got)[1:5], (ipaddress.ip_address(self.WIKI), 6, 1, 443))
+
+    def test_names_hosts_and_judges_only_what_the_app_reached(self):
+        connections, names, _ = self.net.flows(self.net.packets(self.recorded()))
+        report, outside = self.net.summarise(
+            connections, names, {100, 300}, [("start", 0), ("later", 16)],
+            [("api.github.com", 443), ("team.nomadhouse.ai", 443)],
+        )
+        self.assertEqual(
+            sorted(report["app"]),
+            ["2001:db8::1:22", "api.github.com:443", "cdn.example.org:443", "team.nomadhouse.ai:443"],
+        )
+        self.assertEqual(sorted(outside), ["2001:db8::1:22", "cdn.example.org:443"])
+        self.assertEqual(list(report["rest of the machine"]), [self.OTHER + ":443"])
+        self.assertEqual(report["local"], {"127.0.0.1:61000"})
+        self.assertEqual(report["app"]["2001:db8::1:22"]["first seen"], "later")
+
+    def test_the_list_takes_a_host_with_its_port_and_a_star(self):
+        entries = self.net.approved_list("# why\n*.example.org:443  # pictures\nexample.net:80\n")
+        self.assertTrue(self.net.allowed("a.b.example.org", 443, entries))
+        for name, port in (("example.org", 443), ("a.example.org", 80), ("example.net", 443), ("xexample.net", 80)):
+            self.assertFalse(self.net.allowed(name, port, entries), (name, port))
+        for line in ("example.org", "example.org:https", ":443"):
+            self.assertRaises(self.net.Failed, self.net.approved_list, line)
+
+    def test_our_list_has_our_server_and_nothing_that_is_switched_off(self):
+        entries = self.net.approved_list((LAYER / "hosts.txt").read_text())
+        for host in ("team.nomadhouse.ai", "updates.nomadhouse.ai"):
+            self.assertTrue(self.net.allowed(host, 443, entries))
+        for host, _ in entries:
+            for word in ("builderlab", "push.buzz.xyz", "sentry", "iroh"):
+                self.assertNotIn(word, host)
+
+    def test_our_picture_is_a_picture(self):
+        data = self.net.png(4, 2)
+        self.assertEqual(data[:8], b"\x89PNG\r\n\x1a\n")
+        self.assertIn(b"IEND", data)
+
+    def test_the_public_key_of_the_key(self):
+        self.assertEqual(
+            self.net.public_key((3).to_bytes(32, "big")),
+            "f9308a019258c31049344f85f89d5229b531c845836f99b08601f113bce036f9",
+        )
+
+    def test_refuses_to_run_anywhere_else(self):
+        env = {k: v for k, v in os.environ.items() if k != "RUNNER_ENVIRONMENT"}
+        result = subprocess.run(
+            [sys.executable, str(ROOT / "tools/mac_net.py"), "run", "--app", "a", "--relay", "r", "--cli", "c",
+             "--s3", "s", "--out", "o"], capture_output=True, text=True, env=env,
+        )
+        self.assertEqual(result.returncode, 2, result.stderr)
+
+    def test_the_job_is_started_by_hand_and_can_only_read(self):
+        text = (ROOT / ".github/workflows/net-mac.yml").read_text()
+        head = text.partition("\njobs:\n")[0]
+        self.assertEqual(re.findall(r"^  (\w+):$", head.partition("\non:\n")[2], re.M), ["workflow_dispatch"])
+        self.assertIn("\npermissions: {}\n", head)
+        self.assertEqual(re.findall(r"^      (\w+): (read|write)$", text, re.M), [("contents", "read"), ("actions", "read")])
+        for word in ("secrets.", "self-hosted", "actions/cache", "pull_request"):
+            self.assertNotIn(word, text)
+        for value in re.findall(r"uses: (.*)", text):
+            self.assertRegex(value, r"^actions/[a-z-]+@[0-9a-f]{40} # v\d+\.\d+\.\d+$")
+        self.assertRegex(text, r"RELAY_COMMIT: [0-9a-f]{40}\n")
+        # The run number is an input of a person: it reaches the shell as data only.
+        self.assertNotIn("${{ inputs.run_id }}\"", text)
+        self.assertIn('[[ "$run" =~ ^[0-9]+$ ]]', text)
 
 
 if __name__ == "__main__":

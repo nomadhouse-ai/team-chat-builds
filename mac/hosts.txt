@@ -1,0 +1,16 @@
+# Hosts NomadHub for Mac may talk to on its own, one `host:port` per line; `*` stands for any part.
+# tools/mac_net.py (workflow net-mac) fails on any other. Add a line only with the reason it is accepted.
+
+# Ours.
+team.nomadhouse.ai:443      # our server: the chat itself
+updates.nomadhouse.ai:443   # our updates
+admin.nomadhouse.ai:443     # the dashboard page, when a person opens it
+
+# Upstream's, accepted.
+dwwgwmfqqjotj.cloudfront.net:443   # pictures of ready-made agent avatars, when one is on screen
+d2z0pbxrxbsiz5.cloudfront.net:443  # an agent card, only behind a link to one
+api.github.com:443                 # GitHub cards
+raw.githubusercontent.com:443      # pictures in GitHub cards
+avatars.githubusercontent.com:443  # authors' pictures in GitHub cards
+user-images.githubusercontent.com:443          # pictures in GitHub cards
+private-user-images.githubusercontent.com:443  # pictures in GitHub cards

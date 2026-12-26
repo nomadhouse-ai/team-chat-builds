@@ -1,0 +1,73 @@
+name: net-mac
+
+# Every host NomadHub for Mac talks to, against mac/hosts.txt (tools/mac_net.py, T548). Started by hand
+# and required for nothing. It runs upstream code, holds no secret and can only read.
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: The build-mac run whose app to record (empty for the last green one on main)
+        required: false
+        type: string
+
+permissions: {}
+
+jobs:
+  mac-net:
+    runs-on: macos-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      actions: read
+    env:
+      # Upstream's server, the release ours runs: github.com/block/buzz, tag relay-v0.3.0.
+      RELAY_COMMIT: 75d38b6c2d5f357348288ded8c15aba15f765ea5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Get the built app
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ inputs.run_id }}
+        run: |
+          run=${RUN_ID:-$(gh run list --repo "$GITHUB_REPOSITORY" --workflow build-mac.yml --branch main --status success --limit 1 --json databaseId --jq '.[0].databaseId')}
+          [[ "$run" =~ ^[0-9]+$ ]] || { echo "::error::no build-mac run to take the app from"; exit 1; }
+          echo "the app of run $run"
+          gh run download "$run" --repo "$GITHUB_REPOSITORY" --name nomadhub-mac --dir dist
+          (cd dist && shasum -a 256 -c SHA256SUMS && cat build.json)
+          ditto -x -k dist/NomadHub.app.zip "$RUNNER_TEMP/ours"
+      - name: Build upstream's server and command line, unpatched
+        run: |
+          git init -q "$RUNNER_TEMP/server"
+          cd "$RUNNER_TEMP/server"
+          git fetch -q --depth 1 --no-tags https://github.com/block/buzz "$RELAY_COMMIT"
+          git checkout -q --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$RELAY_COMMIT"
+          export PATH="$PWD/bin:$PATH"
+          cargo build --locked -p buzz-relay -p buzz-cli
+      - name: Database, cache and file store for the server
+        run: |
+          # A stand-in for the object store, so that a picture of our own can be uploaded.
+          python3 -m venv "$RUNNER_TEMP/s3"
+          "$RUNNER_TEMP/s3/bin/pip" install --quiet "moto[server]==5.2.7"
+          brew install --quiet postgresql@17 redis
+          bin="$(brew --prefix postgresql@17)/bin"
+          "$bin/initdb" -D "$RUNNER_TEMP/pg" -U buzz --auth=trust >/dev/null
+          "$bin/pg_ctl" -D "$RUNNER_TEMP/pg" -l "$RUNNER_TEMP/pg.log" -o "-h 127.0.0.1 -k $RUNNER_TEMP" -w start
+          "$bin/createdb" -h 127.0.0.1 -U buzz buzz
+          redis-server --daemonize yes --bind 127.0.0.1 --port 6379 --dir "$RUNNER_TEMP"
+      - name: Record every host the app talks to
+        run: |
+          python3 tools/mac_net.py run --app "$RUNNER_TEMP/ours/NomadHub.app" \
+            --relay "$RUNNER_TEMP/server/target/debug/buzz-relay" \
+            --cli "$RUNNER_TEMP/server/target/debug/buzz" --s3 "$RUNNER_TEMP/s3/bin/moto_server" \
+            --out "$RUNNER_TEMP/net"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: nomadhub-mac-net
+          path: |
+            ${{ runner.temp }}/net/*.json
+            ${{ runner.temp }}/net/*.txt
+            ${{ runner.temp }}/net/*.png

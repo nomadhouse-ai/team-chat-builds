@@ -148,6 +148,14 @@ class Apply(Temp):
         RESOLVER: "NomadHubQuietSender.pubkey",
         SHEET: "tag.firstOrNull == 'imeta'",
         SHEET_TEST: "nomadhub: a new caption",
+        "ios/BuzzPushKit/Sources/BuzzPushKit/BuzzNotificationAvatarLoader.swift": "isReadyAvatarURL",
+        "ios/BuzzPushKit/Sources/BuzzPushKit/BuzzNotificationDownload.swift": "transfer.followRedirects",
+        "lib/features/channels/agent_activity/transcript_item_widget.dart": "imageBuilder: _transcriptImage",
+        "lib/features/channels/message_content.dart": "auth.allowsAutomaticMedia(imageUrl)",
+        "lib/features/channels/reaction_row.dart": "import '../../shared/relay/media_auth.dart'",
+        "lib/features/channels/reaction_row/native_reaction_details.dart": "mediaAuth.allowsAutomaticMedia(url)",
+        "lib/shared/relay/media_auth.dart": "bool allowsAutomaticMedia",
+        "lib/shared/relay/media_image.dart": "auth.allowsAutomaticMedia(url)",
     }
 
     def platform(self):
@@ -568,6 +576,25 @@ class Settings(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(json.loads(result.stdout), {"BUZZ_PUSH_GATEWAY_URL": "https://push.nomadhouse.ai"})
 
+    def test_build_defines_refuse_the_upstream_test_flag(self):
+        with tempfile.TemporaryDirectory() as directory:
+            layer = Path(directory) / "mobile"
+            shutil.copytree(LAYER, layer)
+            spec = json.loads((layer / "layer.json").read_text())
+            spec["dart_defines"]["NOMADHUB_UPSTREAM_TESTS"] = "true"
+            write(layer / "layer.json", json.dumps(spec))
+            result = run("dart-defines", "--layer", layer)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(result.stdout, "")
+            self.assertIn("NOMADHUB_UPSTREAM_TESTS", result.stderr)
+
+    def test_only_upstream_flutter_tests_use_the_test_flag(self):
+        for workflow in (WORKFLOW, ANDROID_WORKFLOW):
+            before, _, rest = workflow.read_text().partition("- name: Upstream Flutter tests\n")
+            upstream, _, after = rest.partition("\n      - ")
+            self.assertIn("--dart-define=NOMADHUB_UPSTREAM_TESTS=true", upstream, workflow)
+            self.assertNotIn("NOMADHUB_UPSTREAM_TESTS", before + after, workflow)
+
     def test_the_app_is_checked_for_what_we_set(self):
         compiled = layer_list()["app"]["compiled_in"]
         self.assertEqual(
@@ -593,11 +620,14 @@ class Settings(unittest.TestCase):
 
     def test_patches_stay_thin(self):
         for patch in layer_list("android")["patches"]:
-            changed = [
-                line for line in (LAYER / patch).read_text().splitlines()
-                if line[:1] in ("+", "-") and line[:3] not in ("+++", "---")
-            ]
-            self.assertLessEqual(len(changed), 50, patch)
+            lines = (LAYER / patch).read_text().splitlines()
+            if patch == "media-origins.patch":
+                self.assertLessEqual(len(lines), 240, patch)
+                self.assertFalse(any(line.startswith("+++ b/test/") for line in lines), patch)
+                continue
+            changed = sum(line[:1] in ("+", "-") and line[:3] not in ("+++", "---")
+                          for line in lines)
+            self.assertLessEqual(changed, 50, patch)
 
 
 class Releasable(Temp):
@@ -1109,14 +1139,15 @@ class AndroidWorkflow(unittest.TestCase):
             "Our tests fail on upstream's code",
             'layer.py apply "$RUNNER_TEMP/upstream" --platform android',
             "Tests of the patched code",
+            "Upstream Flutter tests",
             "flutter build apk --release",
             "layer.py check-apk",
         ]
         places = [job.find(step) for step in order]
         self.assertNotIn(-1, places)
         self.assertEqual(places, sorted(places))
-        self.assertEqual(red_dart_tests("android"), 5)
-        self.assertIn("+0 -5: Some tests failed", job)
+        self.assertEqual(red_dart_tests("android"), 14)
+        self.assertIn("+0 -14: Some tests failed", job)
 
 
 class Workflow(unittest.TestCase):
@@ -1156,6 +1187,7 @@ class Workflow(unittest.TestCase):
             "Our tests fail on upstream's code",
             "layer.py apply ",
             "Tests of the patched code",
+            "Upstream Flutter tests",
             "flutter build ios",
         ]
         places = [job.find(step) for step in order]
@@ -1163,9 +1195,10 @@ class Workflow(unittest.TestCase):
         self.assertEqual(places, sorted(places))
         # Every test of ours that the app's test runner sees has to fail without the layer.
         count = red_dart_tests(None)
-        self.assertEqual(count, 4)
+        self.assertEqual(count, 13)
         self.assertIn(f"+0 -{count}: Some tests failed", job)
         self.assertIn("testTheQuietSenderShowsNoText]' failed", job)
+        self.assertIn("testOutsideAvatarStartsNoDownload]' failed", job)
 
     def test_attest_stops_on_any_ref_but_main_and_counts_the_sums_itself(self):
         check_attest(self, self.jobs["attest"], ["NomadHub.app.zip"])

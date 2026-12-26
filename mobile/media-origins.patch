@@ -1,0 +1,233 @@
+diff --git a/ios/BuzzPushKit/Sources/BuzzPushKit/BuzzNotificationAvatarLoader.swift b/ios/BuzzPushKit/Sources/BuzzPushKit/BuzzNotificationAvatarLoader.swift
+index 2862856..f51fb1d 100644
+--- a/ios/BuzzPushKit/Sources/BuzzPushKit/BuzzNotificationAvatarLoader.swift
++++ b/ios/BuzzPushKit/Sources/BuzzPushKit/BuzzNotificationAvatarLoader.swift
+@@ -20,2 +20,3 @@ public final class BuzzNotificationAvatarLoader {
+           request: request, configuration: configuration, maximumBytes: maximumBytes,
++          followRedirects: false,
+           completion: completion)
+@@ -51,3 +52,4 @@ public final class BuzzNotificationAvatarLoader {
+     }
+-    guard let original = Self.posterURL(source)
++    guard let original = Self.posterURL(source),
++      Self.isRelayMedia(original, scope: scope) || Self.isReadyAvatarURL(original)
+     else {
+@@ -223,2 +225,9 @@ public final class BuzzNotificationAvatarLoader {
+ 
++  private static func isReadyAvatarURL(_ url: URL) -> Bool {
++    url.scheme?.lowercased() == "https"
++      && url.host?.lowercased() == "dwwgwmfqqjotj.cloudfront.net"
++      && (url.port == nil || url.port == 443)
++      && url.user == nil && url.password == nil
++  }
++
+   private static func isRelayMedia(_ url: URL, scope: BuzzNotificationCacheScope) -> Bool {
+diff --git a/ios/BuzzPushKit/Sources/BuzzPushKit/BuzzNotificationDownload.swift b/ios/BuzzPushKit/Sources/BuzzPushKit/BuzzNotificationDownload.swift
+index 35122c5..3dfbf3c 100644
+--- a/ios/BuzzPushKit/Sources/BuzzPushKit/BuzzNotificationDownload.swift
++++ b/ios/BuzzPushKit/Sources/BuzzPushKit/BuzzNotificationDownload.swift
+@@ -12,2 +12,3 @@ final class BuzzNotificationDownload: NSObject, URLSessionDataDelegate, @uncheck
+   private var requiredStatus: Int?
++  private var followRedirects = true
+   private let maximumBytes: Int
+@@ -26,3 +27,4 @@ final class BuzzNotificationDownload: NSObject, URLSessionDataDelegate, @uncheck
+     request: URLRequest, configuration: URLSessionConfiguration,
+-    maximumBytes: Int, requiredStatus: Int? = nil, completion: @escaping (Result<Data, Error>) -> Void
++    maximumBytes: Int, requiredStatus: Int? = nil, followRedirects: Bool = true,
++    completion: @escaping (Result<Data, Error>) -> Void
+   ) -> URLSessionDataTask {
+@@ -30,2 +32,3 @@ final class BuzzNotificationDownload: NSObject, URLSessionDataDelegate, @uncheck
+     transfer.requiredStatus = requiredStatus
++    transfer.followRedirects = followRedirects
+     let session = URLSession(configuration: configuration, delegate: transfer, delegateQueue: nil)
+@@ -95,2 +98,3 @@ final class BuzzNotificationDownload: NSObject, URLSessionDataDelegate, @uncheck
+     guard
++      followRedirects,
+       ["Authorization", "X-BB-Session-Credential", "Nostr-Federated-Identity"].allSatisfy({
+diff --git a/lib/features/channels/agent_activity/transcript_item_widget.dart b/lib/features/channels/agent_activity/transcript_item_widget.dart
+index 7867112..3ae177f 100644
+--- a/lib/features/channels/agent_activity/transcript_item_widget.dart
++++ b/lib/features/channels/agent_activity/transcript_item_widget.dart
+@@ -8,2 +8,3 @@ import 'package:buzz/shared/theme/buzz_icons.dart';
+ import '../../../shared/theme/theme.dart';
++import '../../../shared/relay/media_image.dart';
+ import '../message_content/markdown_escapes.dart';
+@@ -79,2 +80,3 @@ class _MessageItemWidget extends StatelessWidget {
+               autolink: false,
++              imageBuilder: _transcriptImage,
+               inlinePatterns: _transcriptInlinePatterns,
+@@ -153,2 +155,3 @@ class _ThoughtItemWidget extends HookWidget {
+                   autolink: false,
++                  imageBuilder: _transcriptImage,
+                   inlinePatterns: _transcriptInlinePatterns,
+@@ -164,2 +167,5 @@ class _ThoughtItemWidget extends HookWidget {
+ 
++Widget _transcriptImage(BuildContext context, String url, _, _) =>
++    MediaImage(url: url, errorBuilder: (_, _, _) => Text(url));
++
+ class _LifecycleItemWidget extends StatelessWidget {
+diff --git a/lib/features/channels/message_content.dart b/lib/features/channels/message_content.dart
+index 8a40010..e420256 100644
+--- a/lib/features/channels/message_content.dart
++++ b/lib/features/channels/message_content.dart
+@@ -351,3 +351,4 @@ class MessageContent extends HookConsumerWidget {
+     ]);
+-    final trailingGallery = maxLines == null
++    final mediaAuth = ref.watch(mediaGetAuthServiceProvider);
++    final gallery = maxLines == null
+         ? extractTrailingImageGallery(
+@@ -363,2 +364,12 @@ class MessageContent extends HookConsumerWidget {
+         : null;
++    final trailingGallery = gallery != null &&
++            gallery.items.every(
++              (item) =>
++                  mediaAuth.allowsAutomaticMedia(item.url) &&
++                  (!item.isVideo ||
++                      item.posterUrl == null ||
++                      mediaAuth.allowsAutomaticMedia(item.posterUrl!)),
++            )
++        ? gallery
++        : null;
+     final galleryText = trailingGallery?.content ?? normalizedContent;
+@@ -514,2 +525,3 @@ class MessageContent extends HookConsumerWidget {
+               context,
++              mediaAuth,
+               imageUrl,
+@@ -678,2 +690,3 @@ class MessageContent extends HookConsumerWidget {
+     BuildContext context,
++    MediaGetAuthService auth,
+     String imageUrl,
+@@ -683,2 +696,5 @@ class MessageContent extends HookConsumerWidget {
+   }) {
++    if (!auth.allowsAutomaticMedia(imageUrl)) {
++      return _externalMediaLink(context, imageUrl);
++    }
+     final mediaKind = classifyMediaUrl(imageUrl, imeta: imeta);
+@@ -696,3 +712,3 @@ class MessageContent extends HookConsumerWidget {
+     if (mediaKind == MessageMediaKind.video) {
+-      return _MessageVideoPreview(
++      final video = _MessageVideoPreview(
+         url: imageUrl,
+@@ -701,2 +717,8 @@ class MessageContent extends HookConsumerWidget {
+       );
++      final poster = imeta?.posterUrl;
++      if (poster == null || auth.allowsAutomaticMedia(poster)) return video;
++      return Column(
++        crossAxisAlignment: CrossAxisAlignment.start,
++        children: [video, _externalMediaLink(context, poster)],
++      );
+     }
+@@ -711,2 +733,22 @@ class MessageContent extends HookConsumerWidget {
+ 
++  Widget _externalMediaLink(BuildContext context, String url) {
++    final uri = Uri.tryParse(url);
++    if (uri == null || (uri.scheme != 'http' && uri.scheme != 'https')) {
++      return Text(url);
++    }
++    return Semantics(
++      link: true,
++      child: GestureDetector(
++        onTap: () => launchUrl(uri, mode: LaunchMode.externalApplication),
++        child: Text(
++          url,
++          style: TextStyle(
++            color: context.colors.primary,
++            decoration: TextDecoration.underline,
++          ),
++        ),
++      ),
++    );
++  }
++
+   /// A link as text that wraps with the sentence, or as a widget for chips,
+@@ -737,3 +779,6 @@ class MessageContent extends HookConsumerWidget {
+         classifyMediaUrl(url, imeta: imeta) == MessageMediaKind.audio) {
+-      return link.asWidgetSpan(_buildMedia(context, url, imeta));
++      final auth = ref.read(mediaGetAuthServiceProvider);
++      if (auth.allowsAutomaticMedia(url)) {
++        return link.asWidgetSpan(_buildMedia(context, auth, url, imeta));
++      }
+     }
+@@ -847,3 +892,5 @@ class MessageContent extends HookConsumerWidget {
+       final auth = isWebLink ? ref.read(mediaGetAuthServiceProvider) : null;
+-      if (auth == null || !auth.isRelayMediaUrl(url)) {
++      if (auth == null ||
++          !auth.isRelayMediaUrl(url) ||
++          !auth.allowsAutomaticMedia(url)) {
+         // Any other scheme (mailto:, tel:, itms-services:) goes to the OS,
+diff --git a/lib/features/channels/reaction_row.dart b/lib/features/channels/reaction_row.dart
+index 4f34f39..e629416 100644
+--- a/lib/features/channels/reaction_row.dart
++++ b/lib/features/channels/reaction_row.dart
+@@ -36,2 +36,3 @@ import 'message_long_press_region.dart';
+ import '../../shared/relay/native_media_bytes.dart';
++import '../../shared/relay/media_auth.dart';
+ import 'timeline_message.dart';
+diff --git a/lib/features/channels/reaction_row/native_reaction_details.dart b/lib/features/channels/reaction_row/native_reaction_details.dart
+index 600a7ef..53be355 100644
+--- a/lib/features/channels/reaction_row/native_reaction_details.dart
++++ b/lib/features/channels/reaction_row/native_reaction_details.dart
+@@ -16,2 +16,3 @@ Future<bool> _showNativeReactionDetails(
+     final nativeMediaHeaders = container.read(nativeMediaHeadersProvider);
++    final mediaAuth = container.read(mediaGetAuthServiceProvider);
+     final requestId = DateTime.now().microsecondsSinceEpoch.toString();
+@@ -46,4 +47,6 @@ Future<bool> _showNativeReactionDetails(
+             'avatarColor': avatar.colorValue,
+-          } else if (url != null && !url.startsWith('data:')) ...{
+-            'url': url,
++          } else if (url != null &&
++              !url.startsWith('data:') &&
++              mediaAuth.allowsAutomaticMedia(url)) ...{
++            'url': Uri.tryParse(url)?.removeFragment().toString(),
+             'headers': nativeMediaHeaders(url),
+diff --git a/lib/shared/relay/media_auth.dart b/lib/shared/relay/media_auth.dart
+index 250b93b..0a635b2 100644
+--- a/lib/shared/relay/media_auth.dart
++++ b/lib/shared/relay/media_auth.dart
+@@ -56,2 +56,29 @@ class MediaGetAuthService {
+ 
++  static const readyAvatarHost = 'dwwgwmfqqjotj.cloudfront.net';
++
++  static bool isReadyAvatarUrl(Uri url) =>
++      url.scheme == 'https' &&
++      url.host == readyAvatarHost &&
++      url.port == 443 &&
++      url.userInfo.isEmpty;
++
++  /// Event URLs are data, not a choice of network destination.
++  bool allowsAutomaticMedia(String url) {
++    if (const bool.fromEnvironment('NOMADHUB_UPSTREAM_TESTS')) return true;
++    final uri = Uri.tryParse(url);
++    if (uri == null || uri.userInfo.isNotEmpty) return false;
++    if (isReadyAvatarUrl(uri)) return true;
++    final relay = Uri.tryParse(_baseUrl);
++    final scheme = switch (relay?.scheme) {
++      'wss' => 'https',
++      'ws' => 'http',
++      final scheme => scheme,
++    };
++    return relay != null &&
++        uri.scheme == scheme &&
++        uri.host == relay.host &&
++        uri.port == relay.replace(scheme: scheme).port &&
++        _isRelayMediaUrl(uri, relay);
++  }
++
+   Map<String, String> headersFor(String url) {
+diff --git a/lib/shared/relay/media_image.dart b/lib/shared/relay/media_image.dart
+index 505ef48..8ca2b66 100644
+--- a/lib/shared/relay/media_image.dart
++++ b/lib/shared/relay/media_image.dart
+@@ -357,2 +357,8 @@ class MediaImageProvider extends ImageProvider<MediaImageProvider> {
+   Future<Uint8List> _loadBytes(_SharedFetch fetch) async {
++    if (!auth.allowsAutomaticMedia(url)) {
++      throw NetworkImageLoadException(
++        statusCode: 403,
++        uri: Uri.tryParse(url) ?? Uri(),
++      );
++    }
+     final variantUrl = _sharedVariant == null ? null : _variantUrl;
+@@ -716,2 +722,3 @@ class MediaImageProvider extends ImageProvider<MediaImageProvider> {
+         headers: auth.headersFor(uri.toString()),
++        followRedirects: false,
+         stallTimeout: stallTimeout,

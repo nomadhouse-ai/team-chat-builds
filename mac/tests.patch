@@ -305,3 +305,53 @@ index eb50920..8172c76 100644
 +  expect(restarted.send).not.toHaveBeenCalled();
 +  expect(restarted.queue.snapshot()).toMatchObject([{ restored: true }]);
 +});
+diff --git a/src-tauri/src/relay/tests.rs b/src-tauri/src/relay/tests.rs
+index abd7d9d..0ea6e86 100644
+--- a/src-tauri/src/relay/tests.rs
++++ b/src-tauri/src/relay/tests.rs
+@@ -2242,6 +2242,22 @@ async fn saved_webp_thumbnails_fall_back_to_jpeg_under_its_name() {
+     assert_eq!(std::fs::read(&saved).unwrap(), b"jpeg");
+ }
+ 
++/// Built with NomadHub's relay policy: an address a message's author wrote, naming
++/// any other host, never reaches the network through `buzz-media`.
++#[test]
++fn media_is_read_from_our_relay_only() {
++    let hash = "a".repeat(64);
++    assert!(media_url(&format!("https://team.nomadhouse.ai/media/{hash}.png")).is_some());
++    for target in [
++        format!("https://other.example/media/{hash}.png"),
++        format!("https://127.0.0.1:8080/media/{hash}.png"),
++        format!("https://team.nomadhouse.ai:8443/media/{hash}.png"),
++        format!("https://team.nomadhouse.ai.other.example/media/{hash}.png"),
++    ] {
++        assert!(media_url(&target).is_none(), "{target}");
++    }
++}
++
+ #[test]
+ fn media_proxy_only_reaches_relay_blobs() {
+     let hash = "a".repeat(64);
+diff --git a/src/features/messages/use-media-element-source.test.ts b/src/features/messages/use-media-element-source.test.ts
+index f537e04..710ac9d 100644
+--- a/src/features/messages/use-media-element-source.test.ts
++++ b/src/features/messages/use-media-element-source.test.ts
+@@ -59,3 +59,18 @@ it("leaves blob, web and missing sources unchanged", async () => {
+       renderHook(() => useMediaElementSource(other)).result.current,
+     ).toEqual({ src: other, unavailable: false });
+ });
++
++it("nomadhub: a player never loads from this computer on a message's word", async () => {
++  vi.mocked(invoke).mockResolvedValue(base);
++  const useMediaElementSource = await hook();
++  for (const local of [
++    "https://127.0.0.1:8080/a.mp4",
++    "http://127.0.0.1/a.mp4",
++    "https://2130706433/a.mp4",
++    "https://localhost:5173/a.mp4",
++    "https://[::1]/a.mp4",
++  ])
++    expect(
++      renderHook(() => useMediaElementSource(local)).result.current,
++    ).toEqual(unavailable);
++});

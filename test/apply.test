@@ -781,13 +781,12 @@ class GradleList(Temp):
         self.assertTrue(any(name.endswith(".pom") for name in names))
         self.assertTrue(any(name.endswith(".module") for name in names))
 
-    def test_the_layer_brings_the_list_and_the_locks_in_strict_mode(self):
+    def test_the_layer_brings_the_list_in_strict_mode(self):
         spec = layer_list("android")
         added = [name for name in spec["new"] if name.startswith("android/")]
         self.assertIn("android/gradle/verification-metadata.xml", added)
-        self.assertIn("android/locks/app.lockfile", added)
         words = json.dumps(spec["words"])
-        for setting in ("org.gradle.dependency.verification=strict", "LockMode.STRICT", "distributionSha256Sum="):
+        for setting in ("org.gradle.dependency.verification=strict", "distributionSha256Sum="):
             self.assertIn(setting, words)
 
     def test_one_changed_sum(self):
@@ -851,7 +850,6 @@ class Public(Temp):
     def test_one_librarys_four_part_version_is_not_an_address(self):
         where = self.tmp / "version"
         version = "4.1.1." + "4"
-        write(where / "app.lockfile", f"com.google.android:annotations:{version}=classpath\n")
         write(where / "list.xml", f'<component group="com.google.android" name="annotations" version="{version}">\n')
         self.assertEqual(self.scan(where).returncode, 0)
         write(where / "b.txt", f"ssh {version}\n")

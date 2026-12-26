@@ -55,9 +55,6 @@
         ["resValue(\"string\", \"app_name\", \"Buzz\")", "resValue(\"string\", \"app_name\", \"NomadHub\")"],
         ["    buildTypes {\n        debug {", "    packaging {\n        jniLibs.excludes.add(\"lib/x86/**\")\n        jniLibs.excludes.add(\"lib/x86_64/**\")\n    }\n\n    buildTypes {\n        debug {"]
       ],
-      "android/build.gradle.kts": [
-        ["subprojects {\n    project.evaluationDependsOn(\":app\")\n}", "subprojects {\n    project.evaluationDependsOn(\":app\")\n}\n\n// NomadHub: the resolved versions are those written in android/locks.\nallprojects {\n    dependencyLocking {\n        lockAllConfigurations()\n        lockMode.set(LockMode.STRICT)\n        lockFile.set(rootProject.file(\"locks/${project.name}.lockfile\"))\n        // Kotlin's metadata-only module: written locks leave it out of releaseRuntimeClasspath, and the\n        // build that reads them then refuses it. Its files are still checked by SHA-256.\n        ignoredDependencies.add(\"org.jetbrains.kotlin:kotlin-stdlib-common\")\n    }\n}"]
-      ],
       "android/gradle/wrapper/gradle-wrapper.properties": [
         ["distributionUrl=https\\://services.gradle.org/distributions/gradle-8.14.5-all.zip", "distributionUrl=https\\://services.gradle.org/distributions/gradle-8.14.5-all.zip\ndistributionSha256Sum=62c3769155d7d17ea05084ad498067824c1804568a408a6faa78a5ef95ed67a8"]
       ],
@@ -71,33 +68,7 @@
 
     "new": [
       "android/app/src/main/res/mipmap-xxxhdpi/ic_launcher_monochrome.png",
-      "android/gradle/verification-metadata.xml",
-      "android/locks/app.lockfile",
-      "android/locks/app_badge_plus.lockfile",
-      "android/locks/app_links.lockfile",
-      "android/locks/audio_session.lockfile",
-      "android/locks/camera_android_camerax.lockfile",
-      "android/locks/connectivity_plus.lockfile",
-      "android/locks/cronet_http.lockfile",
-      "android/locks/file_selector_android.lockfile",
-      "android/locks/flutter_plugin_android_lifecycle.lockfile",
-      "android/locks/flutter_secure_storage.lockfile",
-      "android/locks/image_picker_android.lockfile",
-      "android/locks/jni.lockfile",
-      "android/locks/jni_flutter.lockfile",
-      "android/locks/just_audio.lockfile",
-      "android/locks/local_auth_android.lockfile",
-      "android/locks/mobile_scanner.lockfile",
-      "android/locks/open_filex.lockfile",
-      "android/locks/package_info_plus.lockfile",
-      "android/locks/photo_manager.lockfile",
-      "android/locks/record_android.lockfile",
-      "android/locks/sentry_flutter.lockfile",
-      "android/locks/share_plus.lockfile",
-      "android/locks/shared_preferences_android.lockfile",
-      "android/locks/sqflite_android.lockfile",
-      "android/locks/url_launcher_android.lockfile",
-      "android/locks/video_player_android.lockfile"
+      "android/gradle/verification-metadata.xml"
     ],
 
     "pictures": [

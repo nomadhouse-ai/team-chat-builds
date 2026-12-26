@@ -54,44 +54,47 @@ Notifications need four Firebase values (`android.firebase` in `mobile/layer.jso
 secret. While they are empty the APK is built without notifications and gets no provenance note, so
 it cannot be signed. The signing key is never in this repository.
 
-Dart dependencies are locked by upstream. Upstream locks nothing of Gradle's, so this layer does:
+Dart dependencies are locked by upstream. Upstream holds nothing of Gradle's, so this layer does:
 
 | What | Where |
 |---|---|
 | SHA-256 of everything Gradle downloads: plugins, libraries, their description files | `mobile/files/android/gradle/verification-metadata.xml`, strict |
-| Version of every resolved configuration | `mobile/files/android/locks/`, strict |
 | Sum of the Gradle distribution | the wrapper properties, set in `mobile/layer.json` |
 | Sum of `gradle-wrapper.jar`, which Flutter puts in place | `android.wrapper_sha256` in `mobile/layer.json` |
 
 The sums say that a build gets the same files as the day the list was written, not that those files are
 good. Before the real build, CI changes one sum and requires Gradle to stop. The build never writes the
-list or the locks.
+list.
+
+There are no Gradle lock files. With them in strict mode the build refused
+`kotlin-stdlib-common`, which the lock writer had left out of `releaseRuntimeClasspath`; with that module
+left out of the locks, Gradle asked for a description file the list did not have.
 
 ### Renew the Gradle list
 
 Needed when a move to a new tag, or anything else, changes what Gradle downloads: the build stops with
-`Dependency verification failed` or a lock error. It runs upstream's code, so use a machine you can throw
-away (for example a temporary workflow on a temporary branch, deleted afterwards), set up as
-`build-android.yml` sets up its own:
+`Dependency verification failed`. It runs upstream's code, so use a machine you can throw away (for example
+a temporary workflow on a temporary branch, deleted afterwards), set up as `build-android.yml` sets up its
+own:
 
 ```sh
 python3 tools/layer.py fetch /tmp/upstream && python3 tools/layer.py apply /tmp/upstream --platform android
 python3 tools/layer.py dart-defines > /tmp/defines.json
-cd /tmp/upstream && rm -r android/gradle/verification-metadata.xml android/locks
+cd /tmp/upstream && rm android/gradle/verification-metadata.xml
 flutter pub get --enforce-lockfile && flutter build apk --config-only --release --no-pub
 sha256sum android/gradle/wrapper/gradle-wrapper.jar
 # Flutter's command line decides what gets resolved, so Flutter itself must be the one that writes.
 mv android/gradlew android/gradlew.real
-printf '#!/bin/sh\nexec "$(dirname "$0")/gradlew.real" "$@" --write-verification-metadata sha256 --write-locks\n' \
+printf '#!/bin/sh\nexec "$(dirname "$0")/gradlew.real" "$@" --write-verification-metadata sha256\n' \
   > android/gradlew && chmod +x android/gradlew
 flutter build apk --release --no-pub --target-platform android-arm,android-arm64 \
   --dart-define-from-file=/tmp/defines.json
 mv android/gradlew.real android/gradlew
 ```
 
-Then `rm -rf build` and build once more without the wrapper script: it must pass. Copy the list and the locks into `mobile/files/android/`, the wrapper's sum into `mobile/layer.json`, and
-read the difference in the pull request: a name you do not know, or a new sum for an old version, needs a
-reason.
+Copy the list into `mobile/files/android/gradle/` and the wrapper's sum into `mobile/layer.json`, and read
+the difference in the pull request: a name you do not know, or a new sum for an old version, needs a
+reason. CI then builds on a fresh machine with the list in force.
 
 ## Mac
 

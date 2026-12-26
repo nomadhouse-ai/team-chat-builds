@@ -17,10 +17,10 @@ PATTERNS = {
 
 # Upstream's identifier from before 1.0 reads like a machine name, and our patches quote it.
 # This machine's own loopback address names no server.
-# One Android library has a four-part version, and Gradle's list and locks name it in these two ways.
+# One Android library has a four-part version, which Gradle's list names.
 HARMLESS = (
     r"dev\.local\.buzz\.foundation|(?<![\w.])127\.0\.0\.1(?![\w.])"
-    r'|com\.google\.android:annotations:4\.1\.1\.4=|name="annotations" version="4\.1\.1\.4"'
+    r'|name="annotations" version="4\.1\.1\.4"'
 )
 
 # Firebase's Android API key ships inside every app that uses it and is not a secret.

@@ -392,8 +392,6 @@ class Stand(mac_net.Record):
             self.shot(f"{label}-no-page")
             raise Failed(f"the stand's plugin did not call in 90 s; the app says:\n{self.log.read_text(errors='replace')[-1500:]}")
         time.sleep(1)
-        if self.hot:
-            self.page("nobody", on=True)
         entered = self.page("enter", 60, name="stand", id=self.room)
         if entered.get("missing"):
             self.shot(f"{label}-no-channel")
@@ -1001,13 +999,22 @@ class Stand(mac_net.Record):
         self.row("S-710 the file held by another: the second does not start", first == {"started": True} and "no watchdog: its file" in second.get("refused", ""), first=first, second=second)
         self.shut()
 
-    def open_bare(self, label):
-        """The app with the built plugin off, so that the stand starts it by itself."""
+    def bare(self):
+        """From the next start on the built plugin is off: two of them would want one file of the watchdog."""
         hot, self.hot = self.hot, False
         try:
-            self.open(f"{label}-before")
+            self.open("bare")
             self.page("nobody", on=True)
+            time.sleep(1)
             self.shut()
+        finally:
+            self.hot = hot
+
+    def open_bare(self, label):
+        """The app with the built plugin off, so that the stand starts it by itself."""
+        self.bare()
+        hot, self.hot = self.hot, False
+        try:
             self.open(label)
         finally:
             self.hot = hot
@@ -1017,6 +1024,8 @@ class Stand(mac_net.Record):
     def all(self):
         self.prepare()
         try:
+            if self.hot:
+                self.bare()
             getattr(self, self.mode)()
         finally:
             if self.process and self.process.poll() is None:

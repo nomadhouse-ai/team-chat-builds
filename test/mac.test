@@ -25,6 +25,7 @@ LAYER = ROOT / "mac"
 TOOL = ROOT / "tools" / "mac.py"
 WORKFLOW = ROOT / ".github" / "workflows" / "build-mac.yml"
 RIGHTS = {"com.apple.security.device.audio-input", "com.apple.security.device.camera"}
+CAGE = "65bb5a5aa57e070e47c1aad127155c277a6f329de60174c03a00b358601dd325"
 KEYS = "crates/credential-store/src/lib.rs"
 
 
@@ -397,8 +398,11 @@ class Settings(Temp):
         for source in ours["img-src"].split():
             self.assertNotIn("*", source)
             self.assertNotIn(source, ("https:", "http:"))
-        self.assertEqual({k: v for k, v in ours.items() if k != "img-src"},
-                         {k: v for k, v in theirs.items() if k != "img-src"})
+        # No page of the network in a frame: a live card can speak to every frame of the window (S-704).
+        self.assertEqual(ours["frame-src"], "'self' buzz-frame://localhost/script")
+        self.assertEqual(theirs["frame-src"], "'self' https://block.github.io/buzz/embed/ buzz-frame://localhost/script")
+        self.assertEqual({k: v for k, v in ours.items() if k not in ("img-src", "frame-src")},
+                         {k: v for k, v in theirs.items() if k not in ("img-src", "frame-src")})
 
     def test_the_page_draws_pictures_from_the_hosts_the_policy_allows_and_no_other(self):
         code = (LAYER / "files/src/features/messages/outside-media.tsx").read_text()
@@ -476,12 +480,28 @@ class Entitlements(Temp):
 
 
 class Plugin(unittest.TestCase):
-    def test_only_the_dashboard_is_bundled(self):
+    def test_only_the_dashboard_and_the_cards_are_bundled(self):
         listed = json.loads((LAYER / "files/src/bundled/org.json").read_text())
-        self.assertEqual([entry["manifest"]["id"] for entry in listed], ["nomadhouse.dashboard"])
+        self.assertEqual([entry["manifest"]["id"] for entry in listed], ["nomadhouse.dashboard", "nomadhouse.card"])
         code = (LAYER / "files/src/bundled/org.ts").read_text()
         self.assertIn('"nomadhouse.dashboard": nomadDashboard', code)
+        self.assertIn('"nomadhouse.card": nomadCard', code)
         self.assertNotIn("bestie", code.lower())
+
+    CARD = LAYER / "files/src/bundled/nomad-card"
+
+    def test_the_cage_is_the_bridges_own_file(self):
+        """Written once, for the bridge, the Mac and the phone: a change here is a mistake (JOY-10313)."""
+        self.assertEqual(hashlib.sha256((self.CARD / "card-frame.js").read_bytes()).hexdigest(), CAGE)
+
+    def test_no_bot_is_believed_yet(self):
+        """An empty list turns every card into its picture (S-715). Keys come by a decision of their own."""
+        code = "\n".join(line for line in (self.CARD / "bots.js").read_text().splitlines() if not line.startswith("//"))
+        self.assertEqual(code.strip(), "export const BOTS = [];")
+
+    def test_the_card_plugin(self):
+        done = subprocess.run(["node", "--test", str(ROOT / "test/card.mjs")], capture_output=True, text=True)
+        self.assertEqual(done.returncode, 0, done.stdout[-6000:] + done.stderr[-2000:])
 
 
 class Locks(Temp):
@@ -526,7 +546,7 @@ class App(Temp):
         env = dict(line.split("=", 1) for line in run("env").stdout.splitlines())
         if strings is None:
             strings = [env["BUZZ_UPDATER_ENDPOINT"], env["BUZZ_UPDATER_PUBLIC_KEY"], "team.nomadhouse.ai",
-                       self.pictures()]
+                       *self.policies()]
         info = {
             "CFBundleIdentifier": identifier, "CFBundleName": name, "CFBundleExecutable": "Buzz",
             "CFBundleShortVersionString": version, "CFBundleVersion": version,
@@ -536,11 +556,11 @@ class App(Temp):
         write(app / "Contents/MacOS/Buzz", macho(*strings, arm64=arm64))
         for tool in tools:
             write(app / "Contents/Resources/bin" / tool, macho(arm64=arm64))
-        write(self.tmp / "dist/assets/index.js", pages or '"nomadhouse.dashboard"')
+        write(self.tmp / "dist/assets/index.js", pages or '"nomadhouse.dashboard" "nomadhouse.card"')
         return app
 
-    def pictures(self):
-        return "img-src " + " ".join(layer_list()["csp"]["img-src"])
+    def policies(self):
+        return [f"{name} " + " ".join(layer_list()["csp"][name]) for name in ("img-src", "frame-src")]
 
     def check(self, app):
         return run("check-app", app, self.tmp / "dist")
@@ -561,11 +581,13 @@ class App(Temp):
             {"strings": [endpoint, "team.nomadhouse.ai"]},
             {"strings": [endpoint, key]},
             {"strings": [endpoint, key, "team.nomadhouse.ai"]},
-            {"strings": [endpoint, key, "team.nomadhouse.ai", theirs]},
+            *({"strings": [endpoint, key, "team.nomadhouse.ai", policy]} for policy in self.policies()),
+            {"strings": [endpoint, key, "team.nomadhouse.ai", *self.policies(), theirs]},
             {"arm64": False},
             {"tools": ("buzz", "goose-acp")},
             {"tools": ("buzz", "buzz-agent-command", "goose-acp", "other")},
             {"pages": "nothing"},
+            {"pages": '"nomadhouse.dashboard"'},
         ):
             self.assertNotEqual(self.check(self.make(**change)).returncode, 0, change)
 

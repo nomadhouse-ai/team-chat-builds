@@ -35,6 +35,10 @@
     "src-tauri/icons/icon.png"
   ],
   "new": [
+    "src/bundled/nomad-card/bots.js",
+    "src/bundled/nomad-card/card-frame.js",
+    "src/bundled/nomad-card/plugin.d.ts",
+    "src/bundled/nomad-card/plugin.js",
     "src/bundled/nomad-dashboard/plugin.d.ts",
     "src/bundled/nomad-dashboard/plugin.js",
     "src/features/messages/outside-media.tsx"
@@ -45,6 +49,10 @@
   },
   "csp": {
     "upstream": "default-src 'self'; frame-src 'self' https://block.github.io/buzz/embed/ buzz-frame://localhost/script; script-src 'self' blob: 'wasm-unsafe-eval'; connect-src 'self' ipc: http://ipc.localhost https://api.github.com https://d2z0pbxrxbsiz5.cloudfront.net https://d10hx6rb3fdt3l.cloudfront.net wss: buzz-media: http://buzz-media.localhost; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https: buzz-media: http://buzz-media.localhost; media-src 'self' blob: https://dwwgwmfqqjotj.cloudfront.net buzz-media: http://buzz-media.localhost http://127.0.0.1:* https://github.com https://user-images.githubusercontent.com https://private-user-images.githubusercontent.com https://github-production-user-asset-6210df.s3.amazonaws.com https://objects.githubusercontent.com",
+    "frame-src": [
+      "'self'",
+      "buzz-frame://localhost/script"
+    ],
     "img-src": [
       "'self'",
       "data:",

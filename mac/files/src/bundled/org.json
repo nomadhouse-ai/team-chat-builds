@@ -8,5 +8,15 @@
       "description": "Дашборд admin.nomadhouse.ai на отдельной странице Buzz. Только Mac."
     },
     "enabledByDefault": true
+  },
+  {
+    "manifest": {
+      "id": "nomadhouse.card",
+      "name": "Живые карточки NomadHouse",
+      "apiVersion": 1,
+      "minBuzzVersion": "1.0.23",
+      "description": "Карточка в сообщении бота работает прямо в ленте. Только Mac с macOS 26.2 и новее."
+    },
+    "enabledByDefault": true
   }
 ]

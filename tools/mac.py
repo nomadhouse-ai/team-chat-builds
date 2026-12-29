@@ -180,17 +180,20 @@ def build_env(layer):
     }
 
 
-def picture_policy(spec):
-    return "img-src " + " ".join(spec["csp"]["img-src"])
+def our_policy(spec):
+    """The lines of the content policy that are ours, by name."""
+    return {name: f"{name} {' '.join(sources)}" for name, sources in spec["csp"].items() if name != "upstream"}
 
 
 def content_policy(tree, spec):
-    """Upstream's content policy with our picture sources: a message must not make the app fetch from a host its
-    author chose. A changed upstream line stops the build, so a new version cannot widen the policy unseen."""
+    """Upstream's content policy with our picture sources, for a message must not make the app fetch from a host its
+    author chose, and with no page of the network in a frame: a live card could speak to it. A changed upstream line
+    stops the build, so a new version cannot widen the policy unseen."""
     theirs = json.loads((tree / "src-tauri/tauri.conf.json").read_text())["app"]["security"]["csp"]
     if theirs != spec["csp"]["upstream"]:
         raise Refused("src-tauri/tauri.conf.json: upstream changed its content policy; read it, then update mac/layer.json")
-    return "; ".join(picture_policy(spec) if part.startswith("img-src ") else part for part in theirs.split("; "))
+    ours = our_policy(spec)
+    return "; ".join(ours.get(part.split(" ")[0], part) for part in theirs.split("; "))
 
 
 def config(tree, layer):
@@ -278,7 +281,7 @@ def check_app(app, dist, layer):
         "update address": env["BUZZ_UPDATER_ENDPOINT"],
         "update key": env["BUZZ_UPDATER_PUBLIC_KEY"],
         "server": relay,
-        "picture policy": picture_policy(spec),
+        **{f"{name} policy": line for name, line in our_policy(spec).items()},
     }.items():
         if value.encode() not in code:
             problems.append(f"{main.name}: our {label} is not compiled in")

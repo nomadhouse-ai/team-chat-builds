@@ -1,0 +1,303 @@
+// Live cards in our bots' messages (JOY-10313). A card is HTML inside the signed message; here it runs in the
+// app's own ScriptFrame, in the cage of card-frame.js. The HTML is held to be hostile whoever signed it, and so is
+// everything that comes from the frame. Whatever goes wrong, the component throws and the app shows the message's
+// text and picture itself. Nothing of a card, not even its title or its error, reaches the page or a log.
+import cage from "./card-frame.js?raw";
+import { BOTS } from "./bots.js";
+
+export const inject = ["react", "conversation", "relay"];
+
+const TAG_MAX = 32 * 1024;
+const HTML_MAX = 128 * 1024;
+const LIVE_MAX = 6;
+const START_MS = 10_000;
+const WATCH_MS = 5000;
+/** A card tells its height as often as it likes; the feed hears of it this often. */
+const HEIGHT_MS = 50;
+
+// What a card may call its colours and fonts, and the app's own names for them.
+const THEME = Object.entries({
+  background: "surface-panel", foreground: "text-standard", card: "surface-panel", "card-foreground": "text-standard",
+  muted: "surface-inset", "muted-foreground": "text-subtle", border: "border-standard",
+  primary: "affordance-prominent", "primary-foreground": "text-on-prominent",
+  accent: "affordance-subtle", "accent-foreground": "text-standard", destructive: "text-danger",
+  radius: "radius-panel", "font-sans": "font-sans", "font-mono": "font-mono",
+  "chart-1": "blue-9", "chart-2": "green-9", "chart-3": "amber-9", "chart-4": "purple-9", "chart-5": "red-9",
+});
+
+const hex = (value) => typeof value === "string" && /^[0-9a-f]{64}$/.test(value);
+const whole = (value, least, most) => Number.isInteger(value) && value >= least && value <= most;
+const height = (value) => whole(value, 120, 2000);
+/** An object with exactly these fields. */
+const only = (value, ...names) =>
+  value !== null && typeof value === "object" && Object.keys(value).sort().join() === names.sort().join();
+
+/** The card of a message, if one of `bots` signed it and every field is as the contract has it. The app has checked
+ * the signature, and gives no `messageData` when somebody else's key signed the last edit. */
+export function readCard(message, bots = BOTS) {
+  const tag = message.messageData;
+  if (!tag || message.forward || !bots.includes(message.signerId ?? message.authorId)) return;
+  if (tag.length > TAG_MAX || new TextEncoder().encode(tag).length > TAG_MAX) return;
+  let data;
+  try {
+    data = JSON.parse(tag);
+  } catch {
+    return;
+  }
+  if (!only(data, "schema", "version", "payload") || data.schema !== "nomadhouse.card" || data.version !== "1") return;
+  const card = data.payload;
+  if (!only(card, "title", "html", "size", "sha256", "picture", "heights") || !only(card.heights, "360", "720")) return;
+  if (typeof card.title !== "string" || typeof card.html !== "string" || !whole(card.size, 1, HTML_MAX)) return;
+  if (!hex(card.sha256) || !hex(card.picture) || !height(card.heights[360]) || !height(card.heights[720])) return;
+  return card;
+}
+
+/** The HTML of a card. Throws unless it is exactly what the message says, and never holds much more than that:
+ * the archive goes in by small pieces, since each may grow a thousandfold. */
+export async function unpack({ html, size, sha256 }) {
+  const packed = Uint8Array.from(atob(html), (letter) => letter.charCodeAt(0));
+  let from = 0;
+  const pieces = new ReadableStream({
+    pull(to) {
+      if (from < packed.length) to.enqueue(packed.slice(from, (from += 64)));
+      else to.close();
+    },
+  });
+  const text = new Uint8Array(size);
+  const reader = pieces.pipeThrough(new DecompressionStream("gzip")).getReader();
+  let at = 0;
+  for (let next; !(next = await reader.read()).done; at += next.value.length) {
+    if (at + next.value.length > size) {
+      reader.cancel().catch(() => {});
+      throw new Error("card size");
+    }
+    text.set(next.value, at);
+  }
+  const sum = new Uint8Array(await crypto.subtle.digest("SHA-256", text));
+  if (at !== size || Array.from(sum, (byte) => byte.toString(16).padStart(2, "0")).join("") !== sha256)
+    throw new Error("card sum");
+  return new TextDecoder("utf-8", { fatal: true }).decode(text);
+}
+
+/** The watchdog. A card shares the app's process, so an endless loop in it stops the app. This Worker still runs
+ * then: after ten of its own ticks without a word from the page it writes the live cards into a file taken in advance,
+ * and they never run on this Mac again. It counts ticks and not time: in sleep both sides stand. */
+export const WATCH = `
+const SIZE = 65536, MOST = 1000;
+let file, live = [], gone = [], quiet = 0;
+const save = () => {
+  file.write(new TextEncoder().encode(gone.join(" ").padEnd(SIZE)), { at: 0 });
+  file.flush();
+};
+onmessage = ({ data }) => { live = data; quiet = 0; };
+setInterval(() => {
+  if (!file || !live.length || ++quiet !== 10) return;
+  gone = [...new Set([...gone, ...live])].slice(-MOST);
+  save();
+}, 500);
+(async () => {
+  try {
+    const home = await navigator.storage.getDirectory();
+    const handle = await home.getFileHandle("nomad-card.txt", { create: true });
+    gone = (await (await handle.getFile()).text()).match(/[0-9a-f]{64}/g) ?? [];
+    file = await handle.createSyncAccessHandle();
+    save();
+    postMessage({ gone });
+  } catch (error) { file = undefined; postMessage({ why: "its file: " + error?.name }); }
+})();`;
+
+const theme = () => {
+  const now = getComputedStyle(document.documentElement);
+  // A name with an empty value would hide the card's own spare one.
+  const values = THEME.map(([name, ours]) => [name, now.getPropertyValue(`--${ours}`).trim()]).filter(([, value]) => value);
+  return `:root{color-scheme:${now.colorScheme};${values.map(([name, value]) => `--${name}:${value}`).join(";")}}`;
+};
+
+export async function apply(ctx) {
+  if (!BOTS.length) return;
+  const { useEffect, useMemo, useRef, useState, createElement: h } = ctx.react;
+  const { MessageBody } = ctx.conversation.ui;
+  const Frame = ctx.reflect.get("ui")?.ScriptFrame;
+  if (!Frame) return;
+
+  const known = new WeakMap();
+  const cardOf = (message) => {
+    if (!known.has(message)) known.set(message, readCard(message));
+    return known.get(message);
+  };
+  /** By their sum: cards that hung once, or failed since the start. The same code would do the same again. */
+  const refused = new Set();
+  /** The cards on the page: { sum, seen, phase: "waits" | "starts" | "lives", move(phase), fail() }. */
+  const cards = new Set();
+  let tell = () => {};
+
+  // One at a time, only in a row on the screen, no more than six: a card off the screen gives its place up.
+  const next = () => {
+    const all = [...cards];
+    if (all.some(({ phase }) => phase === "starts")) return;
+    const card = all.find(({ phase, seen, ready }) => phase === "waits" && seen && ready);
+    if (!card) return;
+    const live = all.filter(({ phase }) => phase === "lives");
+    if (live.length >= LIVE_MAX) {
+      const idle = live.find(({ seen }) => !seen);
+      if (!idle) return card.fail();
+      idle.move("waits");
+    }
+    card.move("starts");
+  };
+
+  function Card({ message, canOpen, open }) {
+    const data = cardOf(message);
+    const sum = data?.sha256;
+    const row = useRef(null);
+    const [html, setHtml] = useState();
+    const [phase, setPhase] = useState("waits");
+    const [failed, setFailed] = useState(!data);
+    const [room, setRoom] = useState(0);
+    const [tall, setTall] = useState();
+    const card = useRef(null);
+
+    useEffect(() => {
+      let over = false;
+      const mine = {
+        sum, seen: false, ready: false, phase: "waits",
+        move(to) {
+          mine.phase = to;
+          setPhase(to);
+          tell();
+        },
+        broken() {
+          refused.add(sum);
+          mine.fail();
+        },
+        fail() {
+          if (over) return;
+          cards.delete(mine);
+          setFailed(true);
+          tell();
+          next();
+        },
+      };
+      card.current = mine;
+      cards.add(mine);
+      const sized = new ResizeObserver(() => setRoom(row.current?.clientWidth ?? 0));
+      const shown = new IntersectionObserver((seen) => {
+        mine.seen = seen.at(-1).isIntersecting;
+        next();
+      });
+      sized.observe(row.current);
+      shown.observe(row.current.lastElementChild);
+      unpack(data).then((text) => {
+        if (over) return;
+        setHtml(text);
+        mine.ready = true;
+        next();
+      }, mine.broken);
+      return () => {
+        over = true;
+        sized.disconnect();
+        shown.disconnect();
+        cards.delete(mine);
+        tell();
+        next();
+      };
+      // Another card in the same message is another code; `data` is of the same sum.
+    }, [sum]);
+
+    // A card that has not said it is ready in ten seconds is not going to.
+    useEffect(() => {
+      if (phase !== "starts") return;
+      const late = setTimeout(() => card.current.broken(), START_MS);
+      return () => clearTimeout(late);
+    }, [phase]);
+
+    // The frame starts again with other code, so the code keeps the theme of its start; a change goes by the port.
+    const code = useMemo(
+      () => html && `const CARD=${JSON.stringify(html)},THEME=${JSON.stringify(theme())};\n${cage}`,
+      [html, phase === "waits"],
+    );
+    const text = useMemo(() => ({ ...message, messageData: undefined }), [message]);
+    // The app's boundary catches this and shows the text and the picture.
+    if (failed) throw new Error("a card did not open");
+
+    const connect = (port) => {
+      const mine = card.current;
+      let said, timer;
+      port.onmessage = ({ data: heard }) => {
+        if (heard?.type === "ready" && mine.phase === "starts") {
+          mine.move("lives");
+          next();
+        } else if (heard?.type === "error") mine.broken();
+        else if (heard?.type === "height" && height(heard.value)) {
+          said = heard.value;
+          timer ??= setTimeout(() => {
+            timer = undefined;
+            setTall(said);
+          }, HEIGHT_MS);
+        }
+      };
+      const paint = () => port.postMessage({ type: "theme", css: theme() });
+      paint();
+      const watch = new MutationObserver(paint);
+      watch.observe(document.documentElement, { attributes: true });
+      return () => {
+        watch.disconnect();
+        clearTimeout(timer);
+      };
+    };
+
+    // Only the two widths the message gives heights for, so that the room taken before the start is the right one.
+    const wide = room - 2 >= 720 ? 720 : Math.min(360, Math.max(0, room - 2));
+    const session = ctx.relay.snapshot().session;
+    return h("div", { ref: row, style: { width: "100vw", maxWidth: "100%" } },
+      h(MessageBody, {
+        row: text, session, scope: session?.scope, media: session?.media ?? (() => undefined),
+        participantProfiles: session?.profiles.snapshot(), onOpenLink: open, canOpenLink: canOpen,
+      }),
+      // An outline: a border would take its pixels from the frame, and the card would scroll by them.
+      h("div", {
+        "data-nomad-card": phase,
+        style: {
+          position: "relative", width: wide, height: (phase === "lives" && tall) || data.heights[wide === 720 ? 720 : 360],
+          margin: "var(--space-1) 1px 1px", outline: "1px solid var(--border-prominent)", overflow: "hidden",
+        },
+      },
+      phase === "waits" || h(Frame, {
+        title: "Карточка", code, interactive: true, onConnect: connect, onFailure: () => card.current.broken(),
+      }),
+      phase === "lives" || h("p", {
+        role: "status", style: { position: "absolute", inset: 0, margin: "var(--space-2)", color: "var(--text-subtle)", pointerEvents: "none" },
+        ref: (at) => void at?.animate({ opacity: [0, 1] }, { delay: 300, duration: 1, fill: "both" }),
+      }, "Карточка загружается…")));
+  }
+
+  const url = URL.createObjectURL(new Blob([WATCH], { type: "text/javascript" }));
+  const dog = new Worker(url);
+  ctx.effect(() => {
+    tell = () => dog.postMessage([...cards].filter(({ phase }) => phase !== "waits").map(({ sum }) => sum));
+    const beat = setInterval(() => tell(), 500);
+    return () => {
+      clearInterval(beat);
+      tell = () => {};
+      dog.terminate();
+      URL.revokeObjectURL(url);
+    };
+  });
+  const { gone, why } = await new Promise((done) => {
+    dog.onmessage = ({ data }) => done(data);
+    dog.onerror = () => done({ why: "it did not start" });
+    setTimeout(done, WATCH_MS, { why: "it did not answer" });
+  });
+  // Without the watchdog an endless loop would stop the app at every start, so no card runs: all stay pictures. The app
+  // shows this line beside the plugin in Manage plugins.
+  if (why) {
+    console.warn(`nomad-card: no watchdog: ${why}`);
+    throw new Error(`Cards stay pictures, no watchdog: ${why}`);
+  }
+  for (const sum of gone) refused.add(sum);
+  ctx.conversation.registerMessage({
+    id: "card", title: "Живая карточка", component: Card, ownsSurface: true,
+    matches: (message) => Boolean(cardOf(message)) && !refused.has(cardOf(message).sha256),
+    ownsAttachment: (message, { kind, url: address }) => kind === "image" && address.includes(cardOf(message).picture),
+  });
+}

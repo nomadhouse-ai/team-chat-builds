@@ -1,3 +1,5 @@
 # Upstream files a person reads before a new version ships, beside those the plan's watch already counts.
 # A saved file made the app send as its owner; see mac/nomadhub.patch.
 src/features/messages/follow-up-queue.ts
+# A program from another project's release that ships inside the app: a new version of it is new code beside the key.
+runtime/goose-acp.json

@@ -327,14 +327,20 @@ class Affected(unittest.TestCase):
 
 
 class Risk(unittest.TestCase):
-    def test_every_file_to_read_again_is_one_we_patch(self):
+    def test_every_file_to_read_again_is_one_we_patch_or_bring_in(self):
         listed = [
             line for line in (LAYER / "risk.txt").read_text().splitlines() if line and not line.startswith("#")
         ]
         self.assertIn("src/features/messages/follow-up-queue.ts", listed)
         patched = old_sides((LAYER / "nomadhub.patch").read_text())
-        for name in listed:
+        # Read for what it brings into the app, not for what we change in it.
+        brought = {"runtime/goose-acp.json"}
+        self.assertLessEqual(brought, set(listed))
+        for name in set(listed) - brought:
             self.assertIn(name, patched)
+        if upstream := os.environ.get("UPSTREAM_DIR"):
+            for name in listed:
+                self.assertTrue((Path(upstream) / name).is_file(), name)
 
 
 class Settings(Temp):

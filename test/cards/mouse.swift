@@ -1,4 +1,4 @@
-// The hand of the probe: real pointer, wheel and key events, as the system gets them from a mouse,
+// The hand of the stand: real pointer, wheel and key events, as the system gets them from a mouse,
 // a trackpad and a keyboard. Runs only on the throwaway machine.
 import CoreGraphics
 import Foundation
@@ -66,10 +66,11 @@ case "pad":
     event.post(tap: .cghidEventTap)
     pause(16)
   }
-case "quit":
+case "key", "quit":
+  // A letter for the focused card, or Cmd+Q.
   for down in [true, false] {
-    let event = CGEvent(keyboardEventSource: source, virtualKey: 12, keyDown: down)!
-    event.flags = .maskCommand
+    let event = CGEvent(keyboardEventSource: source, virtualKey: words[1] == "quit" ? 12 : 0, keyDown: down)!
+    if words[1] == "quit" { event.flags = .maskCommand }
     event.post(tap: .cghidEventTap)
     pause(50)
   }

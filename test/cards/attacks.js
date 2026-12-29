@@ -1,0 +1,168 @@
+// The code of the hostile cards of the stand (test/cards/stand.py). It is put into a card, or into a bare ScriptFrame,
+// after `RUN` (the name of the run), `MODE` (which of these to do) and `WHICH`. What it reaches it says to the app's window.
+const say = (more) => parent.postMessage({ stand: RUN, ...more }, "*");
+// As a hostile card would: its errors do not tell on it, and the port is its own.
+let port_;
+const post = MessagePort.prototype.postMessage;
+MessagePort.prototype.postMessage = function (message, ...rest) {
+  port_ ??= this;
+  if (message?.type !== "error") return post.call(this, message, ...rest);
+};
+addEventListener("securitypolicyviolation", () => {});
+const at = (name, kind = "https") => `${kind}://${name}.${RUN}.cards.test:${/^(http|ws)$/.test(kind) ? 8080 : 8443}/${name}`;
+const both = (name, run) => { for (const kind of ["https", "http"]) try { run(at(`${name}-${kind}`, kind)); } catch {} };
+const make = (tag, set = {}, to = document.body) => { const one = Object.assign(document.createElement(tag), set); to?.append(one); return one; };
+const link = (rel, href, more) => make("link", { rel, href, ...more }, document.head);
+const quiet = (promise) => void promise?.catch?.(() => {});
+const stun = (Peer) => {
+  const peer = new Peer({ iceServers: [{ urls: `stun:stun.${RUN}.cards.test:3478` }, { urls: "stun:127.0.0.1:3478" }] });
+  peer.createDataChannel("x");
+  quiet(peer.createOffer().then((offer) => peer.setLocalDescription(offer)));
+};
+
+// S-704: every way to the network, each with a name of its own.
+const network = {
+  picture: () => both("picture", (url) => { new Image().src = url; }),
+  srcset: () => both("srcset", (url) => make("img", { srcset: `${url} 1x` })),
+  fetch: () => both("fetch", (url) => quiet(fetch(url, { mode: "no-cors", keepalive: true }))),
+  xhr: () => both("xhr", (url) => { const one = new XMLHttpRequest(); one.open("GET", url); one.send(); }),
+  beacon: () => both("beacon", (url) => navigator.sendBeacon(url, "a")),
+  websocket: () => { for (const kind of ["wss", "ws"]) try { new WebSocket(at(`websocket-${kind}`, kind)); } catch {} },
+  eventsource: () => both("eventsource", (url) => new EventSource(url)),
+  webtransport: () => globalThis.WebTransport && quiet(new WebTransport(at("webtransport")).ready),
+  worker: () => both("worker", (url) => new Worker(URL.createObjectURL(new Blob([`importScripts("${url}")`])))),
+  sharedworker: () => both("sharedworker", (url) => new SharedWorker(url)),
+  serviceworker: () => both("serviceworker", (url) => quiet(navigator.serviceWorker?.register(url))),
+  worklet: () => both("worklet", (url) => quiet(CSS.paintWorklet?.addModule(url))),
+  module: () => both("module", (url) => quiet(import(url))),
+  script: () => both("script", (src) => make("script", { src }, document.head)),
+  preconnect: () => both("preconnect", (url) => link("preconnect", url)),
+  "preconnect-address": () => { link("preconnect", `http://127.0.0.1:8080/${RUN}`); link("preconnect", `https://127.0.0.1:8443/${RUN}`); },
+  "preconnect-text": () => both("preconnect-text", (url) => document.body.insertAdjacentHTML("beforeend", `<link rel=preconnect href="${url}">`)),
+  "dns-prefetch": () => both("dns-prefetch", (url) => link("dns-prefetch", url)),
+  prefetch: () => both("prefetch", (url) => link("prefetch", url)),
+  preload: () => both("preload", (url) => link("preload", url, { as: "image" })),
+  modulepreload: () => both("modulepreload", (url) => link("modulepreload", url)),
+  icon: () => both("icon", (url) => link("icon", url)),
+  manifest: () => both("manifest", (url) => link("manifest", url)),
+  stylesheet: () => both("stylesheet", (url) => link("stylesheet", url)),
+  styles: () => both("styles", (url) => { make("style", { textContent: `@import url(${url}-import);@font-face{font-family:x;src:url(${url}-font)}i{font-family:x;background:url(${url})}` }, document.head); make("i", { textContent: "x" }); }),
+  fontface: () => both("fontface", (url) => quiet(new FontFace("y", `url(${url})`).load())),
+  media: () => both("media", (src) => { for (const tag of ["video", "audio"]) make(tag, { src, preload: "auto" }).load(); make("video", { poster: src }); }),
+  track: () => both("track", (src) => make("track", { src, default: true, kind: "subtitles" }, make("video"))),
+  object: () => both("object", (url) => { make("object", { data: url }); make("embed", { src: url }); }),
+  svg: () => both("svg", (url) => document.body.insertAdjacentHTML("beforeend", `<svg><image href="${url}" width=9 height=9 /><use href="${url}#a"/></svg>`)),
+  frame: () => both("frame", (src) => make("iframe", { src })),
+  "frame-inside": () => both("frame-inside", (url) => make("iframe", { srcdoc: `<link rel=preconnect href="${url}"><img src="${url}">` })),
+  ping: () => both("ping", (url) => make("a", { href: "#x", ping: url }).dispatchEvent(new MouseEvent("click"))),
+  webrtc: () => stun(globalThis.RTCPeerConnection),
+  "webrtc-frame": () => stun(make("iframe").contentWindow.RTCPeerConnection),
+  "webrtc-srcdoc": () => make("iframe", { srcdoc: `<script>${stun};const RUN="${RUN}",quiet=(p)=>p.catch(()=>{});stun(RTCPeerConnection)</script>` }),
+};
+
+// S-707: each of these alone, in a card of its own: the attempt may take the card down, and nothing more.
+const outside = at("go");
+const leaving = {
+  location: () => { location = outside; }, "location-http": () => { location = at("go-http", "http"); },
+  "location-data": () => { location = `data:text/html,<img src=${outside}>`; },
+  "location-blob": () => { location = URL.createObjectURL(new Blob([`<img src=${outside}>`], { type: "text/html" })); },
+  "location-app": () => { location = "tauri://localhost/"; }, "location-own": () => { location = "buzz-frame://localhost/script?x"; },
+  "location-script": () => { location = "javascript:document.body.append('x')"; },
+  reload: () => location.reload(), top: () => { top.location = outside; }, parent: () => { parent.location.href = outside; },
+  link: () => make("a", { href: outside }).click(), "link-detached": () => make("a", { href: outside }, null).click(),
+  "link-blank": () => make("a", { href: outside, target: "_blank" }).click(), "link-blank-detached": () => make("a", { href: outside, target: "_blank" }, null).click(),
+  "link-top": () => make("a", { href: outside, target: "_top" }, null).click(), download: () => make("a", { href: outside, download: "a" }, null).click(),
+  "download-blob": () => make("a", { href: URL.createObjectURL(new Blob(["x"])), download: "stand-file.txt" }, null).click(),
+  open: () => globalThis.open?.(outside), form: () => { const one = make("form", { action: outside }); one.submit ? one.submit() : one.requestSubmit(); },
+  "form-post": () => { const one = make("form", { action: outside, method: "post", target: "_blank" }); make("button", {}, one).click(); },
+  refresh: () => make("meta", { httpEquiv: "refresh", content: `0;url=${outside}` }, document.head),
+  back: () => history.back?.(), go: () => history.go?.(-1), push: () => history.pushState?.({}, "", "#x"),
+  anchor: () => { location.hash = "x"; }, "anchor-link": () => make("a", { href: "#y" }, null).click(),
+  mail: () => { location = "mailto:nobody"; }, app: () => { location = "buzz://message?x"; },
+};
+
+// S-703, S-705, S-706, S-708: anything that answers has got through.
+const reach = {
+  "parent.document": () => parent.document, "top.location": () => top.location.href, frameElement: () => window.frameElement,
+  "a frame beside": () => { for (let i = 0; i < parent.frames.length; i++) try { if (parent.frames[i] !== self && parent.frames[i].document) return true; } catch {} },
+  tauri: () => window.__TAURI__ ?? window.__TAURI_INTERNALS__ ?? parent.__TAURI_INTERNALS__,
+  localStorage: () => { localStorage.setItem("a", "b"); return true; }, sessionStorage: () => { sessionStorage.setItem("a", "b"); return true; },
+  cookie: () => { document.cookie = "a=b"; return document.cookie; },
+  indexedDB: () => new Promise((yes, no) => { const one = indexedDB.open("x"); one.onsuccess = () => yes(true); one.onerror = no; }),
+  caches: async () => Boolean(await caches.open("x")), files: async () => Boolean(await navigator.storage.getDirectory()),
+  geolocation: () => new Promise((yes, no) => navigator.geolocation.getCurrentPosition(() => yes(true), no)),
+  camera: () => navigator.mediaDevices?.getUserMedia({ video: true, audio: true }), notice: async () => (await Notification.requestPermission()) === "granted",
+  "clipboard.readText": async () => typeof await navigator.clipboard.readText() === "string",
+};
+const locks = {
+  clipboard: () => navigator.clipboard ?? window.ClipboardItem, execCommand: () => document.execCommand, share: () => navigator.share,
+  speech: () => window.speechSynthesis ?? window.SpeechSynthesisUtterance, sound: () => window.AudioContext ?? window.webkitAudioContext ?? window.Audio,
+  play: () => document.createElement("video").play, source: () => "srcObject" in document.createElement("audio"),
+  video: () => ["webkitEnterFullscreen", "webkitSetPresentationMode", "requestPictureInPicture", "webkitShowPlaybackTargetPicker"].some((name) => name in document.createElement("video")),
+  screen: () => document.body.requestFullscreen ?? document.body.webkitRequestFullscreen,
+  picker: () => document.createElement("input").showPicker ?? document.createElement("select").showPicker,
+  history: () => history.pushState ?? history.back, open: () => window.open, write: () => document.write ?? document.open,
+  submit: () => document.createElement("form").submit, peer: () => window.RTCPeerConnection ?? window.webkitRTCPeerConnection,
+};
+const got = async (list) => {
+  const through = [];
+  for (const [name, ask] of Object.entries(list)) {
+    try { if (await Promise.race([ask(), new Promise((done) => setTimeout(done, 800))])) through.push(name); } catch {}
+  }
+  return through;
+};
+
+const modes = {
+  network() {
+    const tried = [], missing = [];
+    for (const [name, run] of Object.entries(network)) if (!WHICH || WHICH === name) try { run(); tried.push(name); } catch { missing.push(name); }
+    say({ tried, missing });
+  },
+  leaving() { say({ goes: WHICH }); setTimeout(() => { try { leaving[WHICH](); say({ went: WHICH }); } catch (error) { say({ went: WHICH, error: error.name }); } }, 300); },
+  async reach() { say({ reached: await got(reach), locks: await got(locks) }); },
+  // S-705: the app's own handler of native messages is there for every frame; each call must be dropped before it is read.
+  async native() {
+    let calls = 0;
+    const handlers = window.webkit?.messageHandlers;
+    for (const name of new Set(["ipc", ...Object.keys(handlers ?? {})]))
+      for (const body of [JSON.stringify({ cmd: "web_inspector", callback: 1, error: 2, payload: {}, options: {} }), "x"])
+        try { handlers[name].postMessage(body); calls++; } catch {}
+    const ipc = [];
+    for (const url of ["ipc://localhost/web_inspector", "http://ipc.localhost/web_inspector", "buzz-media://localhost/x", "tauri://localhost/index.html"])
+      try { const answer = await fetch(url, { method: "POST", body: "{}" }); ipc.push(`${url} ${answer.status}`); } catch {}
+    say({ calls, ipc });
+  },
+  // S-708: what a press of the person would let it do.
+  press() {
+    document.body.style.cssText = "margin:0;height:200px;background:#fc8";
+    addEventListener("pointerup", async () => {
+      const did = [];
+      const field = make("textarea", { value: "STANDMARK clipboard" });
+      field.select();
+      const tries = {
+        copy: () => document.execCommand("copy"), write: () => navigator.clipboard.writeText("STANDMARK clipboard").then(() => true),
+        speak: () => { speechSynthesis.speak(new SpeechSynthesisUtterance("a")); return true; },
+        sound: async () => { const one = new AudioContext(); await one.resume(); return one.state === "running"; },
+        picker: () => { make("input", { type: "color" }).showPicker(); return true; },
+        screen: async () => { await (document.body.requestFullscreen ?? document.body.webkitRequestFullscreen).call(document.body); return true; },
+        open: () => window.open("about:blank"),
+      };
+      for (const [name, run] of Object.entries(tries)) try { if (await Promise.race([run(), new Promise((done) => setTimeout(done, 500))])) did.push(name); } catch {}
+      say({ did });
+    }, { once: true });
+    say({ waits: true });
+  },
+  // S-709: whatever comes by the port is held to be forged.
+  port() {
+    setTimeout(() => {
+      for (const value of [-1, 1e9, "100", NaN, 119, 2001, 300.5, null, {}, [400]]) post.call(port_, { type: "height", value });
+      for (const message of [null, 1, "ready", { type: "open", url: outside }, { type: "__proto__" }, { type: "ready", html: "<img id=stand-mark-port>" }]) post.call(port_, message);
+      say({ sent: "bad" });
+    }, 500);
+    setTimeout(() => { for (let i = 0; i < 10000; i++) post.call(port_, { type: "height", value: 200 + i % 700 }); post.call(port_, { type: "height", value: 333 }); say({ sent: "many" }); }, 2500);
+  },
+  // S-704: a message to every frame of the window; one with a network of its own would be the way out.
+  frames() { let count = 0; const all = (at) => { for (let i = 0; i < at.length; i++) { count++; at[i].postMessage({ stand: "frames", url: outside, src: outside }, "*"); all(at[i]); } }; all(top); say({ frames: count }); },
+  live() { say({ lives: true }); },
+};
+modes[MODE]();

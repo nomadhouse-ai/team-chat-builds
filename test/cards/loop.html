@@ -1,0 +1,8 @@
+<!doctype html>
+<title>A loop</title>
+<style>body{margin:0;padding:16px}button{height:44px}</style>
+<button id="go">Start</button>
+<script>var __k=1,__d=1,__s=0,__p=0,__c=new MessageChannel;__c.port1.onmessage=()=>{__s=0};function __g(l){if(--__k)return;const t=performance.now();if(!__s){__s=t;__c.port2.postMessage(0)}else if(t-__s>1e3){__k=1;dispatchEvent(new ErrorEvent("error",{message:"card_hang",lineno:l}));throw Error("слишком долгий счёт, строка "+l)}__k=__d=t-__p<1?Math.min(2*__d,1024):1;__p=t}
+addEventListener("click", () => {__g(6); for (;;) {__g(6);document.title += "";} });
+setTimeout(() => {__g(7); let n = 0; while (true) {__g(7);n++;} }, 3000);
+</script>

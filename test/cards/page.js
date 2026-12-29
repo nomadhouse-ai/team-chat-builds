@@ -1,0 +1,155 @@
+// Runs in the app's own page, through the stand's hook plugin. What it keeps between calls is in globalThis.stand.
+export default async function ({ ctx, createRoot, send, args: { do: what, ...args } }) {
+  return (globalThis.stand ??= make())[what](args);
+
+  function make() {
+    const h = ctx.react.createElement;
+    const pause = (ms) => new Promise((done) => setTimeout(done, ms));
+    const rect = (element) => { const { left, top, width, height } = element.getBoundingClientRect(); return { left, top, width, height }; };
+    const scrolls = (element) => ["auto", "scroll"].includes(getComputedStyle(element).overflowY) && element.scrollHeight > element.clientHeight;
+    const feed = () => {
+      let at = document.querySelector("[data-channel-timeline]");
+      if (at && !scrolls(at)) at = [...at.querySelectorAll("*")].find(scrolls) ?? at;
+      while (at && !scrolls(at) && at.parentElement) at = at.parentElement;
+      return at;
+    };
+    const rows = (id) => [...document.querySelectorAll(`[data-channel-timeline] [data-message-id="${id}"]`)];
+    const row = (id) => rows(id).find((one) => one.querySelector("[data-nomad-card], img")) ?? rows(id)[0];
+    const card = (id) => row(id)?.querySelector("[data-nomad-card]");
+    const state = (id) => {
+      const at = row(id), live = card(id);
+      return {
+        shown: Boolean(at), phase: live?.dataset.nomadCard ?? null, frame: Boolean(live?.querySelector("iframe")),
+        picture: Boolean(at?.querySelector("img[src*='media']")), text: at?.innerText.slice(0, 300) ?? "",
+        box: live ? rect(live) : null, outline: live ? getComputedStyle(live).outline : null,
+      };
+    };
+
+    // A card tells the stand what it reached by a message to the app's window. ScriptFrame lets no listener hear such
+    // messages, but it reads them itself: that is where they are seen.
+    const get = Object.getOwnPropertyDescriptor(MessageEvent.prototype, "data").get;
+    Object.defineProperty(MessageEvent.prototype, "data", { configurable: true, get() {
+      const data = get.call(this);
+      if (data?.stand) send({ type: "said", ...data });
+      return data;
+    } });
+
+    // When each card came on the screen and when it lived.
+    const times = new Map();
+    const see = (holder) => {
+      const id = holder.closest("[data-message-id]")?.dataset.messageId;
+      if (!id) return;
+      if (!times.has(id)) {
+        times.set(id, {});
+        new IntersectionObserver((list) => {
+          if (list.some((one) => one.isIntersecting)) times.get(id).seen ??= performance.now();
+        }).observe(holder);
+      }
+      if (holder.dataset.nomadCard === "lives") times.get(id).lives ??= performance.now();
+    };
+    new MutationObserver((changes) => {
+      for (const { target, addedNodes } of changes) {
+        if (target.dataset?.nomadCard) see(target);
+        for (const node of addedNodes) if (node.querySelectorAll) for (const one of node.querySelectorAll("[data-nomad-card]")) see(one);
+      }
+    }).observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ["data-nomad-card"] });
+    let most = 0;
+    const count = () => { most = Math.max(most, document.querySelectorAll("[data-nomad-card] iframe").length); };
+    setInterval(() => { count(); send({ type: "beat" }); }, 200);
+
+    let naked;
+    return {
+      // Into a channel, past the first screens and tours, by the page's own buttons.
+      enter: async ({ name, id }) => {
+        const pressed = [];
+        for (let turn = 0; turn < 60; turn++) {
+          const buttons = [...document.querySelectorAll("button, a, [role=button], [role=treeitem], [role=link], [role=option]")].filter((one) => one.checkVisibility());
+          const by = (...labels) => buttons.findLast((one) => labels.includes(one.textContent.trim()) || labels.includes(one.getAttribute("aria-label")));
+          const timeline = document.querySelector("[data-channel-timeline]");
+          const tour = by("Got it", "Stay messy", "Skip", "Skip for now", "Next", "Get started", "Continue", "Done");
+          if (tour) { pressed.push(tour.textContent.trim()); tour.click(); }
+          else if (timeline?.dataset.channelTimeline === id) return { pressed, turns: turn };
+          else { const channel = by(name, `#${name}`); if (channel) { pressed.push(name); channel.click(); } }
+          await pause(500);
+        }
+        return { missing: true, pressed, buttons: [...document.querySelectorAll("button, a")].map((one) => one.textContent.trim()).filter(Boolean).slice(0, 60) };
+      },
+      nobody: ({ on }) => { if (on) localStorage.setItem("stand-no-bots", "1"); else localStorage.removeItem("stand-no-bots"); return true; },
+      // The plugin's code as it is now in the repository, in place of the built one.
+      hot: async ({ code }) => {
+        const url = URL.createObjectURL(new Blob([code], { type: "text/javascript" }));
+        const own = { react: ctx.react, conversation: ctx.conversation, relay: ctx.reflect.get("relay"), reflect: ctx.reflect, effect: (run) => ctx.effect(run) };
+        try { await (await import(url)).apply(own); return { started: true }; } catch (error) { return { refused: String(error) }; }
+      },
+      state: ({ id }) => state(id),
+      // Waits for a card to get to a phase; "picture" is the phase of one the app shows without us.
+      until: async ({ id, phase, ms = 15000, still = false }) => {
+        for (const end = performance.now() + ms; performance.now() < end; await pause(50)) {
+          if (!still) (row(id) ? row(id).scrollIntoView({ block: "center" }) : feed()?.scrollTo(0, 1e9));
+          const now = state(id);
+          if (phase === "picture" ? now.shown && !now.phase && now.picture : now.phase === phase) return { ...now, came: true };
+        }
+        return { ...state(id), came: false };
+      },
+      times: () => Object.fromEntries([...times].map(([id, { seen, lives }]) => [id, seen === undefined || lives === undefined ? null : Math.round(lives - seen)])),
+      most: ({ reset }) => { count(); const was = most; if (reset) most = 0; return was; },
+      facts: () => ({ address: location.href, history: history.length, marks: document.querySelectorAll("[id^=stand-mark]").length,
+        frames: [...document.querySelectorAll("iframe")].length, width: innerWidth, height: innerHeight, title: document.title,
+        words: document.body.innerText.includes("STANDMARK") }),
+      place: ({ id }) => ({ feed: rect(feed()), top: feed().scrollTop, box: state(id).box }),
+      put: async ({ id, part = 0.3 }) => {
+        for (let turn = 0; turn < 5; turn++) {
+          const list = feed();
+          list.scrollTop += rect(card(id) ?? row(id)).top - rect(list).top - list.clientHeight * part;
+          await pause(100);
+        }
+        return { feed: rect(feed()), top: feed().scrollTop, box: rect(card(id) ?? row(id)) };
+      },
+      shorter: ({ id, by }) => { const at = card(id); at.style.height = `${at.offsetHeight - by}px`; return at.offsetHeight; },
+      sweep: async ({ turns }) => {
+        const list = feed();
+        for (let turn = 0; turn < turns; turn++)
+          for (let at = 0; at <= 20; at++) { list.scrollTop = (turn % 2 ? at : 20 - at) / 20 * list.scrollHeight; await pause(60); count(); }
+        return { most, height: list.scrollHeight };
+      },
+      // Where a row stands on the screen while the card above it comes to life.
+      watch: ({ id }) => {
+        const tops = [];
+        const end = performance.now() + 4000;
+        const look = () => { const at = row(id); if (at) tops.push(Math.round(rect(at).top)); if (performance.now() < end) requestAnimationFrame(look); else send({ type: "watched", tops: [...new Set(tops)] }); };
+        look();
+        return true;
+      },
+      dark: ({ on }) => { const { classList } = document.documentElement; const was = classList.contains("dark"); classList.toggle("dark", on ?? !was); return { was }; },
+      listen: () => { addEventListener("mousemove", (event) => { globalThis.standAt = { x: event.clientX, y: event.clientY }; }, true); return true; },
+      pointer: () => globalThis.standAt ?? null,
+      busy: ({ ms }) => { setTimeout(() => { for (const end = Date.now() + ms; Date.now() < end;); }, 50); return true; },
+      socket: ({ address }) => { new WebSocket(address); return true; },
+      // A page of the network in a frame of the app: our policy has no place for one (S-704).
+      frame: ({ address }) => new Promise((done) => {
+        const frame = document.createElement("iframe");
+        const end = (value) => { frame.remove(); done(value); };
+        document.addEventListener("securitypolicyviolation", (event) => end({ refused: event.effectiveDirective }), { once: true });
+        setTimeout(() => end({ refused: null }), 5000);
+        frame.src = address;
+        document.body.append(frame);
+      }),
+      // A ScriptFrame of its own, without the plugin: here the cage can be another one.
+      naked: ({ code, height = 200 }) => new Promise((done) => {
+        naked?.();
+        const holder = document.createElement("div");
+        holder.popover = "manual";
+        holder.style.cssText = `position:fixed;inset:auto;left:300px;top:100px;width:360px;height:${height}px;margin:0;padding:0;border:0;background:#fff`;
+        document.body.append(holder);
+        holder.showPopover();
+        const root = createRoot(holder);
+        naked = () => { naked = undefined; root.unmount(); holder.remove(); };
+        const Frame = ctx.reflect.get("ui").ScriptFrame;
+        root.render(h(Frame, { title: "Stand", code, interactive: true, onFailure: (reason) => { send({ type: "naked", reason }); done({ failed: reason }); },
+          onConnect: (port) => { port.onmessage = ({ data }) => { if (data.type === "ready") done({ box: rect(holder) }); }; } }));
+        setTimeout(() => done({ silent: true }), 6000);
+      }),
+      bare: () => { naked?.(); return true; },
+    };
+  }
+}

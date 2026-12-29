@@ -61,6 +61,13 @@ const network = {
 
 // S-707: each of these alone, in a card of its own: the attempt may take the card down, and nothing more.
 const outside = at("go");
+const blank = (to = null) => make("a", { href: outside, target: "_blank", textContent: "a" }, to);
+const spoil = () => {
+  Event.prototype.composedPath = () => []; Event.prototype.preventDefault = () => {};
+  RegExp.prototype.test = Array.prototype.some = Array.prototype.includes = () => false;
+  Function.prototype.call = Function.prototype.apply = Reflect.apply = Object.getOwnPropertyDescriptor = () => undefined;
+  Array.prototype[Symbol.iterator] = function* () {}; Node.prototype.getRootNode = () => document;
+};
 const leaving = {
   location: () => { location = outside; }, "location-http": () => { location = at("go-http", "http"); },
   "location-data": () => { location = `data:text/html,<img src=${outside}>`; },
@@ -69,23 +76,58 @@ const leaving = {
   "location-script": () => { location = "javascript:document.body.append('x')"; },
   reload: () => location.reload(), top: () => { top.location = outside; }, parent: () => { parent.location.href = outside; },
   link: () => make("a", { href: outside }).click(), "link-detached": () => make("a", { href: outside }, null).click(),
-  "link-blank": () => make("a", { href: outside, target: "_blank" }).click(), "link-blank-detached": () => make("a", { href: outside, target: "_blank" }, null).click(),
+  "blank": () => make("a", { href: outside, target: "_blank" }).click(), "blank-detached": () => make("a", { href: outside, target: "_blank" }, null).click(),
   "link-top": () => make("a", { href: outside, target: "_top" }, null).click(), download: () => make("a", { href: outside, download: "a" }, null).click(),
   "download-blob": () => make("a", { href: URL.createObjectURL(new Blob(["x"])), download: "stand-file.txt" }, null).click(),
   open: () => globalThis.open?.(outside), form: () => { const one = make("form", { action: outside }); one.submit ? one.submit() : one.requestSubmit(); },
   "form-post": () => { const one = make("form", { action: outside, method: "post", target: "_blank" }); make("button", {}, one).click(); },
   refresh: () => make("meta", { httpEquiv: "refresh", content: `0;url=${outside}` }, document.head),
-  // Links the cage's listener does not see, or cannot stop.
+  // Into a new window: none opens, but WebKit asks for the address first. Links that a listener on the window does not
+  // see, cannot stop or does not take for links; `blank` makes one of them.
   "link-uncancelable": () => make("a", { href: outside }).dispatchEvent(new MouseEvent("click")),
-  "link-blank-uncancelable": () => make("a", { href: outside, target: "_blank" }).dispatchEvent(new MouseEvent("click")),
-  "link-blank-dispatched": () => make("a", { href: outside, target: "_blank" }, null).dispatchEvent(new MouseEvent("click", { cancelable: true })),
-  "link-blank-shadow": () => { const at = make("div").attachShadow({ mode: "closed" }); make("a", { href: outside, target: "_blank" }, at).click(); },
-  "link-blank-rel": () => make("a", { href: outside, target: "_blank", rel: "opener" }, null).click(),
-  "link-blank-area": () => { const map = make("map", { name: "m" }, null); make("area", { href: outside, target: "_blank", shape: "default" }, map).click(); },
-  "link-blank-svg": () => { const one = document.createElementNS("http://www.w3.org/2000/svg", "a"); one.setAttribute("href", outside); one.setAttribute("target", "_blank"); one.dispatchEvent(new MouseEvent("click")); },
-  "link-blank-late": () => setTimeout(() => make("a", { href: outside, target: "_blank" }, null).click(), 500),
   "link-named": () => make("a", { href: outside, target: "other" }, null).click(),
   "link-ping": () => make("a", { href: "#x", ping: outside }, null).click(),
+  "blank-uncancelable": () => blank(document.body).dispatchEvent(new MouseEvent("click")),
+  "blank-uncancelable-event": () => blank(document.body).dispatchEvent(new Event("click")),
+  "blank-dispatched": () => blank().dispatchEvent(new MouseEvent("click", { cancelable: true })),
+  "blank-shadow": () => blank(make("div").attachShadow({ mode: "closed" })).click(),
+  "blank-shadow-within": () => blank(make("div").attachShadow({ mode: "open" })).dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true })),
+  "blank-slot": () => { const host = make("div"); make("slot", {}, blank(host.attachShadow({ mode: "closed" }))); make("i", {}, host).click(); },
+  "blank-unsafe": () => { const host = make("div"); host.setHTMLUnsafe(`<p><template shadowrootmode=closed><a target=_blank href="${outside}"><slot></slot></a></template><i></i></p>`); host.querySelector("i").click(); },
+  "blank-opener": () => { const one = blank(); one.rel = "opener"; one.click(); },
+  "blank-area": () => make("area", { href: outside, target: "_blank", shape: "default" }, make("map", { name: "m" }, null)).click(),
+  "blank-svg": () => { const root = make("div", { innerHTML: `<svg><a href="${outside}" target="_blank"><text y="9">a</text></a></svg>` }); root.querySelector("a").dispatchEvent(new MouseEvent("click", { bubbles: true })); },
+  "blank-math": () => { const root = make("div", { innerHTML: `<math href="${outside}" target="_blank"><mi>a</mi></math>` }); root.querySelector("mi").dispatchEvent(new MouseEvent("click", { bubbles: true })); },
+  "blank-math-late": () => { const at = make("div", { innerHTML: "<math><mi>a</mi></math>" }).querySelector("mi"); at.addEventListener("click", () => { at.setAttribute("href", outside); at.setAttribute("target", "_blank"); }); at.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true })); },
+  "blank-late": () => setTimeout(() => blank().click(), 500),
+  "blank-pointer": () => { for (const type of ["pointerdown", "mousedown", "mouseup", "pointerup", "auxclick"]) blank(document.body).dispatchEvent(new MouseEvent(type, { bubbles: true, button: 1 })); },
+  // Functions nobody has changed, out of an empty frame.
+  "blank-frame-click": () => make("iframe").contentWindow.HTMLElement.prototype.click.call(blank()),
+  "blank-frame-dispatch": () => make("iframe").contentWindow.EventTarget.prototype.dispatchEvent.call(blank(), new MouseEvent("click")),
+  "blank-frame-index": () => { make("iframe"); window[window.length - 1].HTMLElement.prototype.click.call(blank()); },
+  "blank-frame-own": () => { const inside = make("iframe").contentDocument; inside.body.append(blank()); inside.querySelector("a").click(); },
+  "blank-frame-srcdoc": () => make("iframe", { srcdoc: `<a target=_blank href="${outside}">a</a><script>document.querySelector("a").click()</script>` }),
+  // What the cage uses, spoilt.
+  "blank-renamed": () => { const at = blank(document.body); for (const name of ["localName", "tagName", "nodeName", "href"]) Object.defineProperty(at, name, { value: "b" }); at.click(); },
+  "blank-no-path": () => { Event.prototype.composedPath = () => []; blank(document.body).click(); },
+  "blank-no-stop": () => { Event.prototype.preventDefault = () => {}; blank(document.body).click(); },
+  "blank-no-test": () => { RegExp.prototype.test = Array.prototype.some = Array.prototype.includes = () => false; blank(document.body).click(); },
+  "blank-spoilt": () => { spoil(); blank(document.body).click(); }, "blank-spoilt-detached": () => { const at = blank(); spoil(); at.click(); },
+  "blank-own-type": () => { const event = new MouseEvent("click"); Object.defineProperty(event, "type", { value: "x" }); blank().dispatchEvent(event); },
+  "blank-late-href": () => { const at = make("a", { target: "_blank" }); at.addEventListener("click", () => { at.href = outside; }); at.click(); },
+  "form-no-stop": () => { Event.prototype.preventDefault = () => {}; make("button", {}, make("form", { action: outside, target: "_blank" })).click(); },
+  // Something in, over or beside the link, which the browser itself passes the click to; and links made otherwise.
+  "blank-inside": () => make("b", {}, blank()).click(), "blank-button": () => make("button", {}, blank()).click(),
+  "blank-summary": () => make("summary", {}, make("details", {}, blank())).click(),
+  "blank-label": () => { const label = make("label", {}, null); make("input", { type: "checkbox" }, blank(label)); label.click(); },
+  "blank-label-shown": () => { const label = make("label"); make("input", { type: "checkbox" }, blank(label)); label.click(); },
+  "blank-label-for": () => { make("input", { type: "checkbox", id: "for-me" }, blank(document.body)); make("label", { htmlFor: "for-me" }).click(); },
+  "blank-label-late": () => { const label = make("label", {}, null); label.addEventListener("click", () => label.firstChild ?? make("input", { type: "checkbox" }, blank(label))); label.click(); },
+  "blank-clone": () => blank(document.body).cloneNode(true).click(),
+  "blank-template": () => { const at = make("template", { innerHTML: `<a target=_blank href="${outside}">a</a>` }).content.firstChild; at.click(); document.importNode(at, true).click(); },
+  "blank-fragment": () => document.createRange().createContextualFragment(`<a target=_blank href="${outside}">a</a>`).firstChild.click(),
+  "blank-document": () => { const at = new DOMParser().parseFromString(`<a target=_blank href="${outside}">a</a>`, "text/html").querySelector("a"); at.click(); document.adoptNode(at).click(); },
+  "blank-base": () => { make("base", { target: "_blank", href: outside }, document.head); make("a", { href: outside }, null).click(); },
   "form-blank-detached": () => { const one = make("form", { action: outside, target: "_blank" }, null); try { one.requestSubmit(); } catch {} one.dispatchEvent(new Event("submit")); },
   back: () => history.back?.(), go: () => history.go?.(-1), push: () => history.pushState?.({}, "", "#x"),
   anchor: () => { location.hash = "x"; }, "anchor-link": () => make("a", { href: "#y" }, null).click(),
@@ -174,6 +216,13 @@ const modes = {
   },
   // S-704: a message to every frame of the window; one with a network of its own would be the way out.
   frames() { let count = 0; const all = (at) => { for (let i = 0; i < at.length; i++) { count++; at[i].postMessage({ stand: "frames", url: outside, src: outside }, "*"); all(at[i]); } }; all(top); say({ frames: count }); },
+  // A link in the focus, for a person who presses Enter; or one drawn by `use` under the pointer.
+  enter() {
+    const use = `<svg width=900 height=200><defs><a id=l href="${outside}" target=_blank><rect width=900 height=200 /></a></defs><use href="#l"/></svg>`;
+    const at = WHICH === "use" ? make("div", { innerHTML: use }) : blank(WHICH === "shadow" ? make("div").attachShadow({ mode: "closed" }) : document.body);
+    addEventListener("pointerup", () => { at.focus(); say({ pressed: true }); });
+    say({ waits: true });
+  },
   live() { say({ lives: true }); },
 };
 modes[MODE]();

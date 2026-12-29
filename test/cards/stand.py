@@ -264,7 +264,7 @@ def plain_card(run="live", more=""):
 
 class Stand(mac_net.Record):
     def __init__(self, args):
-        self.mode, self.hot, self.only = args.mode, args.hot, args.only
+        self.mode, self.hot = args.mode, args.hot
         self.source, self.app, self.out = Path(args.app).resolve(), APP, Path(args.out).resolve()
         self.work = self.out.parent / "stand-work"
         for folder in (self.out, self.work):
@@ -498,6 +498,7 @@ class Stand(mac_net.Record):
         facts = self.page("facts")
         self.row("S-703 markup of a card is not in the page", facts["marks"] == 0 and not facts["words"], facts=facts)
         self.leave()
+        self.enter()
         self.press_in("S-708 a press opens nothing")
         self.cage_lines()
         self.shut()
@@ -531,6 +532,19 @@ class Stand(mac_net.Record):
                  **{"card stayed": [w for w, r in rows.items() if r["card"] == "lives"], "became a picture": [w for w, r in rows.items() if r["card"] != "lives"],
                     "added to the history": {w: r["history"] for w, r in rows.items() if r["history"]}})
         return rows, bad
+
+    def enter(self):
+        """Enter on a link in the focus, as a person who came there with the keyboard would press it."""
+        for which in ("page", "shadow", "use"):
+            number, _, said = self.said("enter", which, has="waits")
+            x, y = self.corner()
+            box, since = self.page("state", id=number)["box"], time.time()
+            self.move("click", x + box["left"] + 200, y + box["top"] + 90)
+            pressed = self.page.wait("said", since, 5, has="pressed", stand=said and said["stand"])
+            self.move("return")
+            time.sleep(2)
+            came = [one for one in self.net.since(since) if "cards.test" in one]
+            self.row(f"S-707 a press, then Enter on a link in the focus ({which})", pressed and not came, pressed=bool(pressed), came=came, card=self.page("state", id=number)["phase"])
 
     def press_in(self, name, naked=None, expect=True):
         sh("pbcopy", input="kept")
@@ -1025,11 +1039,14 @@ def main():
     for name in ("app", "relay", "cli", "s3", "out"):
         parser.add_argument(f"--{name}", required=True)
     parser.add_argument("--hot", action="store_true", help="run the plugin of this checkout, not the one built into the app")
-    parser.add_argument("--only", default="")
+    parser.add_argument("--cage", type=Path, help="with --hot: another cage, to try a change of it")
     args = parser.parse_args()
     if os.environ.get("RUNNER_ENVIRONMENT") != "github-hosted":
         print("stand.py runs only on a throwaway GitHub machine", file=sys.stderr)
         return 2
+    if args.cage:
+        global CAGE
+        CAGE = args.cage.read_text()
     stand = Stand(args)
     try:
         stand.all()

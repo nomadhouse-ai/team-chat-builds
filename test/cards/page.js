@@ -101,6 +101,12 @@ export default async function ({ ctx, createRoot, send, args: { do: what, ...arg
         words: document.body.innerText.includes("STANDMARK") }),
       place: ({ id }) => ({ feed: rect(feed()), top: feed().scrollTop, box: state(id).box }),
       put: async ({ id, part = 0.3 }) => {
+        // A row far from the screen is not in the page: walk down from the top until it is.
+        if (!row(id)) for (feed().scrollTop = 0; !row(id); await pause(80)) {
+          const list = feed(), was = list.scrollTop;
+          list.scrollTop += 400;
+          if (list.scrollTop === was) throw new Error("the row is nowhere in the feed");
+        }
         for (let turn = 0; turn < 5; turn++) {
           const list = feed();
           list.scrollTop += rect(card(id) ?? row(id)).top - rect(list).top - list.clientHeight * part;

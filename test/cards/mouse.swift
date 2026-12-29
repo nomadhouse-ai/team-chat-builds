@@ -66,10 +66,10 @@ case "pad":
     event.post(tap: .cghidEventTap)
     pause(16)
   }
-case "key", "quit":
-  // A letter for the focused card, or Cmd+Q.
+case "key", "return", "quit":
+  // A letter or Enter for the focused card, or Cmd+Q.
   for down in [true, false] {
-    let event = CGEvent(keyboardEventSource: source, virtualKey: words[1] == "quit" ? 12 : 0, keyDown: down)!
+    let event = CGEvent(keyboardEventSource: source, virtualKey: ["quit": 12, "return": 36][words[1]] ?? 0, keyDown: down)!
     if words[1] == "quit" { event.flags = .maskCommand }
     event.post(tap: .cghidEventTap)
     pause(50)

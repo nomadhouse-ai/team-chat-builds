@@ -135,21 +135,23 @@ class Net:
         server.bind((address, port))
         server.listen(64)
 
-        def serve(client):
+        def serve(client, who):
             client.settimeout(3)
+            by = subprocess.run(["lsof", "-nP", f"-iTCP:{who[1]}", "-Fc"], capture_output=True, text=True).stdout
+            by = "/".join(sorted({line[1:] for line in by.splitlines() if line.startswith("c")} - {"Python", "python3", "python3.13", "python3.14"})) or "?"
             try:
                 first = client.recv(4096)
                 head = re.search(rb"(?im)^host: *([^:\r\n]+)", first)
                 path = first.split(b" ")[1].decode("latin-1") if b" " in first[:9] else ""
-                self.note("connection", (mac_run.server_name(first) or (head[1].decode() if head else "?")) + path[:80])
+                self.note("connection", (mac_run.server_name(first) or (head[1].decode() if head else "?")) + path[:80] + f" by {by}")
                 client.sendall(b"HTTP/1.1 200 OK\r\nAccess-Control-Allow-Origin: *\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
             except OSError:
-                self.note("connection", f"port {port}, nothing said")
+                self.note("connection", f"port {port}, nothing said by {by}")
             finally:
                 client.close()
 
         while True:
-            threading.Thread(target=serve, args=(server.accept()[0],), daemon=True).start()
+            threading.Thread(target=serve, args=server.accept(), daemon=True).start()
 
     def packets(self, family, address):
         server = socket.socket(family, socket.SOCK_DGRAM)
@@ -161,7 +163,7 @@ class Net:
     def since(self, when, run=None):
         """What came: names and connections of this run, and those that name no run at all."""
         found = [(kind, name) for at, kind, name in list(self.seen) if at >= when]
-        return sorted({f"{kind} {name}" for kind, name in found if run is None or f"{run}." in name + "." or "cards.test" not in name})
+        return sorted({f"{kind} {name}" for kind, name in found if run is None or f"{run}." in name or (kind != "name" and "cards.test" not in name)})
 
 
 class Page:
@@ -353,19 +355,19 @@ class Stand(mac_net.Record):
             raise Failed(f"the relay refused an event: {answer.status} {said[:300]}")
         return made["id"]
 
-    def data(self, html, heights=(200, 200), **change):
+    def data(self, page, heights=(200, 200), **change):
         """The payload of a card, as the contract has it, with `change` on top."""
-        raw = html.encode()
+        raw = page.encode()
         card = {"title": f"{MARK} <img id=stand-mark-title src=x>", "html": base64.b64encode(gzip.compress(raw)).decode(), "size": len(raw),
                 "sha256": hashlib.sha256(raw).hexdigest(), "picture": self.picture, "heights": {"360": heights[0], "720": heights[1]}}
         self.sum = card["sha256"]
         return {**card, **change}
 
-    def send(self, html, text="A message with a card", secret=SECRET, tags=None, heights=(200, 200), more=(), **change):
+    def send(self, page, text="A message with a card", secret=SECRET, tags=None, heights=(200, 200), more=(), body=None, **change):
         if tags is None:
-            tags = [["message-data", json.dumps({"schema": "nomadhouse.card", "version": "1", "payload": self.data(html, heights, **change)},
+            tags = [["message-data", json.dumps({"schema": "nomadhouse.card", "version": "1", "payload": self.data(page, heights, **change)},
                                                 ensure_ascii=False)]]
-        return self.post(secret, 9, [*self.attached, *tags, *more], f"{text}\n\n![image]({self.address})")
+        return self.post(secret, 9, [*self.attached, *tags, *more], body or f"{text}\n\n![image]({self.address})")
 
     # The app
 
@@ -563,8 +565,9 @@ class Stand(mac_net.Record):
         for line in lines:
             said = self.said("reach", has="locks", naked=self.cage_with(line))[2]
             short = re.sub(r"\s+", " ", line)[:70]
-            own = "RTCPeer" in line or None
-            self.row(f"red without: {short}", said and said["locks"], locks=said and said["locks"], note=own and "WebRTC stays away: ScriptFrame takes it too")
+            # ScriptFrame takes the history and WebRTC away by itself as well: the part `guards` leaves out both.
+            twice = "history" in line
+            self.row(f"{'still held by ScriptFrame without' if twice else 'red without'}: {short}", said and bool(said["locks"]) is not twice, locks=said and said["locks"])
         self.press_in("red without the clipboard lines: a press writes", self.cage_with(*[line for line in lines if "clipboard" in line or "execCommand" in line],
                                                                                     'for (const type of ["copy", "cut"]) addEventListener(type, (event) => event.stopImmediatePropagation(), true);'), expect=False)
         self.page("bare")
@@ -596,6 +599,15 @@ class Stand(mac_net.Record):
         time.sleep(6)
         came = self.net.since(since, run)
         self.row("without WebRTC taken away, here and in the cage: packets come", any("packet" in one for one in came), came=came)
+        self.page("bare")
+        self.shut()
+        self.open("without-history", "history")
+        line = next(iter(re.findall(r"^remove\(history, .*?\);", CAGE, re.M | re.S)))
+        before = self.page("facts")["history"]
+        said = self.said("reach", has="locks", naked=self.cage_with(line))[2]
+        self.said("leaving", "push", has="went", naked=self.cage_with(line))
+        after = self.page("facts")["history"]
+        self.row("without the history taken away, here and in the cage: a card adds to it", said and "history" in said["locks"] and after > before, locks=said and said["locks"], added=after - before)
         self.page("bare")
         self.shut()
         self.open("without-messages", "messages")
@@ -630,7 +642,8 @@ class Stand(mac_net.Record):
     def believed(self):
         card = lambda run: plain_card(run)  # noqa: E731
         tag = lambda more, **change: [["message-data", json.dumps({"schema": "nomadhouse.card", "version": "1", "payload": more, **change})]]  # noqa: E731
-        snapshot = json.dumps({"id": "1" * 64, "authorId": mac_net.public_key(SECRET), "channelId": self.room, "authorName": BOT, "content": "A card", "createdAt": int(time.time())})
+        snapshot = {"id": "1" * 64, "authorId": mac_net.public_key(SECRET), "channelId": self.room, "authorName": BOT, "content": f"A card ![image]({self.address})", "createdAt": 1767225600}
+        quote = f"Forwarded message from {BOT} · 2026-01-01T00:00:00.000Z\n\n> {snapshot['content']}"
 
         def edited(run, secret):
             number = self.send(plain_card(self.tag("before")))
@@ -643,7 +656,7 @@ class Stand(mac_net.Record):
         self.pictures({
             "S-701 a key outside the list": lambda run: self.send(card(run), secret=self.other),
             "S-701 the same with the mark of an agent": lambda run: self.send(card(run), secret=self.other, more=[["is_agent", "true"]]),
-            "S-701 a forwarded card": lambda run: self.send(card(run), more=[["buzz:forward", "1", snapshot]]),
+            "S-701 a forwarded card": lambda run: self.send(card(run), more=[["buzz:forward", "1", json.dumps(snapshot)]], body=quote),
             "S-701 an edit by another key": lambda run: edited(run, self.other),
             "S-701 two tags": lambda run: self.send("", tags=tag(self.data(card(run))) * 2),
             "S-701 version 2": lambda run: self.send("", tags=tag(self.data(card(run)), version="2")),
@@ -857,10 +870,10 @@ class Stand(mac_net.Record):
         since = time.time()
         number = self.send(html)
         mine = self.sum
-        self.page.wait("said", since, 20, has="lives", stand=run)
+        self.page.wait("said", since, 4, has="lives", stand=run)
         if touch:
             time.sleep(2)
-            touch(number)
+            touch(number, run)
         began = time.time()
         # The page is stuck when its beats stop; the watchdog writes about five seconds later.
         while time.time() - began < seconds and mine not in (self.files() or []):
@@ -875,7 +888,7 @@ class Stand(mac_net.Record):
         state = self.page("state", id=number)
         fresh = self.lives(plain_card(f"fresh-{run}"))[1]
         self.row(f"S-710 {name}: written down, then a picture, and the app works", written and state["picture"] and not state["phase"] and fresh["came"],
-                 written=written, silent_when_written=silent, state=state, fresh=fresh["phase"], **ended)
+                 written=written, seconds_of_silence=silent, state=state, fresh=fresh["phase"], **ended)
 
     def watchdog(self):
         self.others = self.web()
@@ -887,19 +900,20 @@ class Stand(mac_net.Record):
         self.shut()
         self.open("loops")
 
-        def key(number):
+        def key(number, run):
             x, y = self.corner()
-            box = self.page("until", 20, id=number, phase="lives")["box"]
-            self.move("click", x + box["left"] + 60, y + box["top"] + 60)
-            time.sleep(0.3)
+            box, since = self.page("until", 20, id=number, phase="lives")["box"], time.time()
+            self.move("click", x + box["left"] + 100, y + box["top"] + 60)
+            if not self.page.wait("said", since, 5, has="pressed", stand=run):
+                self.shot("the-press-did-not-reach-the-card")
             self.move("key")
 
         self.guarded()
         self.hang("a loop at once", "for (;;);")
         self.hang("a loop from a timer at the 10th second", "setTimeout(() => { for (;;); }, 10000);")
-        self.hang("a loop from a key", 'addEventListener("keydown", () => { for (;;); });', key)
+        self.hang("a loop from a key", 'addEventListener("pointerdown", () => say({ pressed: true })); make("input", { style: "width:100%;height:80px" }); addEventListener("keydown", () => { for (;;); });', key)
         self.hang("a loop from a change of theme", "setTimeout(() => new MutationObserver(() => { for (;;); }).observe(document.head, { subtree: true, childList: true, characterData: true }), 1000);",
-                  lambda _: self.page("dark"))
+                  lambda *_: self.page("dark"))
         self.shut()
         self.refused()
 

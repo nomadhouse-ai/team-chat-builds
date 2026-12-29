@@ -57,6 +57,9 @@ export default async function ({ ctx, createRoot, send, args: { do: what, ...arg
     const count = () => { most = Math.max(most, document.querySelectorAll("[data-nomad-card] iframe").length); };
     setInterval(() => { count(); send({ type: "beat" }); }, 200);
 
+    // A tour comes when it likes and lies over the feed.
+    setInterval(() => [...document.querySelectorAll("button")].find((one) => ["Next", "Got it", "Stay messy"].includes(one.textContent.trim()) && one.checkVisibility())?.click(), 500);
+
     let naked;
     return {
       // Into a channel, past the first screens and tours, by the page's own buttons.

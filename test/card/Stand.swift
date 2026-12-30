@@ -159,10 +159,10 @@ struct Job: Decodable {
   private static var made = 0
   /// The card can spend ten seconds starting, then five waiting for an answer. They are its own steps, which
   /// stretch on a busy machine. A minute (four times both together) only stops a stuck stand, never judges a card.
-  /// Remember the process while opening: by the time the card says "silent" it has let go of the web view.
-  func wait(_ card: Card, past word: String, for way: String, dies: Bool = false) async -> (took: Double, started: Bool)? {
+  /// Look for a page while opening: by the time the card says "silent" it has let go of the web view.
+  func wait(_ card: Card, past word: String, for way: String, dies: Bool = false) async -> (took: Double, page: Bool)? {
     let start = CACurrentMediaTime()
-    var started = false
+    var page = false, killed = false
     while card.word == word {
       // The copy with the check taken away stays live past the card's own five unanswered seconds.
       if word == "live", card.unansweredSteps > 5 { break }
@@ -172,21 +172,21 @@ struct Job: Decodable {
         await shut(card)
         return nil
       }
-      if word == "opening", !started {
+      if dies, !killed {
         let pid = process(card)
-        if pid > 1 {
-          started = true
-          if dies { kill(pid, SIGKILL) }
-        }
+        if pid > 1 { killed = true; kill(pid, SIGKILL) }
+      }
+      if word == "opening", !page, card.opened == 0, let web = card.web {
+        page = !web.isLoading && web.estimatedProgress == 1 && web.url?.absoluteString == "about:blank"
       }
       await Self.pause(dies ? 0.01 : 0.02)
     }
-    return (CACurrentMediaTime() - start, started)
+    return (CACurrentMediaTime() - start, page)
   }
-  /// On GitHub WebKit sometimes gets no process in the card's ten seconds. No page began, so make just that
-  /// attempt again. A missing delegate counts no pages either, but there we must have seen the process.
+  /// WebKit can have a process without starting the first page in the card's ten seconds. Repeat just that
+  /// missed start. Without a navigation delegate no pages are counted, so look for the finished page in WebKit.
   func begun(_ html: String, for way: String, dark: Bool = true, same: Bool = false, dies: Bool = false,
-    again: Bool = true) async -> (card: Card, took: Double, started: Bool)? {
+    again: Bool = true) async -> (card: Card, took: Double, page: Bool)? {
     let tries = again ? 5 : 1
     for attempt in 1...tries {
       guard let card = open(html, dark: dark, same: same) else {
@@ -195,13 +195,13 @@ struct Job: Decodable {
         return nil
       }
       guard let result = await wait(card, past: "opening", for: way, dies: dies) else { return nil }
-      guard card.word == "silent", card.opened == 0, card.unansweredSteps > 10, !result.started
-      else { return (card, result.took, result.started) }
+      guard card.word == "silent", card.opened == 0, card.unansweredSteps > 10, !result.page
+      else { return (card, result.took, result.page) }
       await shut(card)
       if attempt < tries { say(["late": way, "took": Int(result.took * 1000)]) }
     }
     bad += 1
-    say(["failed": way, "reason": "WebKit did not start in \(tries) tries"])
+    say(["failed": way, "reason": "WebKit did not start a page in \(tries) tries"])
     return nil
   }
   /// A card that is live, and how long that took.
@@ -220,7 +220,7 @@ struct Job: Decodable {
   }
 
   private func one(_ way: Way, dies: Bool = false) async {
-    guard let (card, took, started) = await begun(way.html, for: way.name, dies: dies, again: job.again) else { return }
+    guard let (card, took, page) = await begun(way.html, for: way.name, dies: dies, again: job.again) else { return }
     let pid = process(card)
     if way.ends.contains("live") {
       // An observation window for requests on their way, even when the card stays live.
@@ -237,7 +237,7 @@ struct Job: Decodable {
     say([
       "way": way.name, "state": card.word, "took": Int(took * 1000), "hits": hits, "ends": way.ends.sorted(),
       "opened": card.opened, "history": (web?.backForwardList.backList.count ?? 0) + (web?.backForwardList.forwardList.count ?? 0),
-      "url": web?.url?.absoluteString ?? "", "process": started,
+      "url": web?.url?.absoluteString ?? "", "page without delegate": page, "unanswered": card.unansweredSteps,
     ])
     await shut(card)
     // A simulator lets a loop run on after its card is closed (R-702), and the next attacks need the processor.

@@ -1101,14 +1101,14 @@ class Card(unittest.TestCase):
 
         looks = {name: look for name, *_, look in stand.plan()}
         for guard, (_, state, pages) in stand.SHUT.items():
-            tries = lambda state, pages, process=True: [
+            tries = lambda state, pages, finished=True: [
                 *({"way": way, "state": state, "ends": ["broken", "live"], "opened": pages, "history": 0,
-                   "url": "about:blank", "hits": [], "process": process} for way in ("img", "preconnect")),
+                   "url": "about:blank", "hits": [], "page without delegate": finished} for way in ("img", "preconnect")),
                 {"end": guard, "hits": []}]
             look = looks[f"without {guard}"]
             self.assertEqual(look(tries(state, pages), []), [], guard)
             self.assertTrue(look(tries("live", 2), []), guard)
-            self.assertTrue(look(tries("silent", 0, process=False), []), guard)
+            self.assertTrue(look(tries("silent", 0, finished=False), []), guard)
             if (state, pages) != ("silent", 0):
                 self.assertTrue(look(tries("silent", 0), []), guard)
             late = {"late": "img", "took": 10526}
@@ -1116,8 +1116,8 @@ class Card(unittest.TestCase):
             self.assertTrue(look([late, *tries(state, pages)[1:]], []), guard)
             img, preconnect, end = tries(state, pages)
             self.assertTrue(look([late, preconnect, preconnect, end], []), guard)
-            failed = {"failed": "img", "reason": "WebKit did not start in 5 tries"}
-            self.assertEqual(look([late, failed, preconnect, end], []), [("stand", "img: WebKit did not start in 5 tries")], guard)
+            failed = {"failed": "img", "reason": "WebKit did not start a page in 5 tries"}
+            self.assertEqual(look([late, failed, preconnect, end], []), [("stand", "img: WebKit did not start a page in 5 tries")], guard)
 
     def test_a_stuck_stand_never_proves_a_card_wrong(self):
         sys.path.insert(0, str(ROOT / "test/card"))

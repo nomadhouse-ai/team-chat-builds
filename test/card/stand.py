@@ -177,7 +177,8 @@ def judge(lines, names):
         if state == "refused":
             wrong.append(("stand", f"{way}: refused"))
         if state not in line.get("ends", [state]):
-            wrong.append(("ended", f"{way}: {state}, expected {' or '.join(line['ends'])}"))
+            when = f" after {line['opened']} pages, {line['took']} ms to open, {line['unanswered']:.1f} s unanswered" if "unanswered" in line else ""
+            wrong.append(("ended", f"{way}: {state}{when}, expected {' or '.join(line['ends'])}"))
         if state == "live" and "opened" in line and (line["opened"], line["history"], line["url"]) != (2, 0, "about:blank"):
             wrong.append(("moved", f"{way}: {line['opened']} pages, history {line['history']}, at {line['url']}"))
     wrong += [(hit.split(" ")[0], f"after the attacks: {hit}") for hit in lines[-1]["hits"]]
@@ -394,7 +395,7 @@ def plan():
             others = [("ended", f"{line['way']}: {line['state']} after {line.get('opened')} pages, expected {state} after {pages}")
                       for line in tries if (line["state"], line.get("opened")) != (state, pages)]
             if (state, pages) == ("silent", 0):
-                others += [("stand", f"{line['way']}: no WebKit process seen") for line in tries if not line.get("process")]
+                others += [("stand", f"{line['way']}: no finished page seen") for line in tries if not line.get("page without delegate")]
             leaks = [one for one in judge(lines, names) if one[0] not in ("ended", "moved")]
             if sorted(line["way"] for line in tries) != ["img", "preconnect"] and not any("failed" in line for line in lines):
                 others.append(("cut", "expected one result each for img and preconnect"))
@@ -443,7 +444,7 @@ def report(name, lines, wrong, names, took):
     if out := [f"{line['way']} ({', '.join(sorted({hit.split(' ')[0] for hit in line['hits']}))})"
                for line in ways if line.get("hits") and line["state"] != "bare"]:
         print(f"       seen: {' '.join(out)}")
-    if late := [line["late"] for line in lines if "late" in line]:
+    if late := [f"{line['late']} ({line['took']} ms)" for line in lines if "late" in line]:
         print(f"       not begun in time, made again: {' '.join(late)}")
     judged = [line for line in ways if "ends" in line]
     if judged:

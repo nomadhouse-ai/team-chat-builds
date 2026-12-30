@@ -114,6 +114,44 @@ export default async function ({ ctx, createRoot, send, args: { do: what, ...arg
       facts: () => ({ address: location.href, history: history.length, marks: document.querySelectorAll("[id^=stand-mark]").length,
         frames: [...document.querySelectorAll("iframe")].length, width: innerWidth, height: innerHeight, title: document.title,
         words: document.documentElement.outerHTML.includes("STANDMARK") }),
+      // Geometry, outline and horizontal scroll of a live card in the feed (JOY-11061).
+      width: ({ id }) => {
+        const live = card(id), iframe = live?.querySelector("iframe"), list = feed();
+        if (!live || !iframe || !list) return { missing: true };
+        const style = getComputedStyle(live);
+        const box = rect(live), frame = rect(iframe), feedBox = rect(list);
+        let left = 0, top = 0, right = innerWidth, bottom = innerHeight;
+        const overflow = [];
+        for (let at = live.parentElement; at; at = at.parentElement) {
+          const css = getComputedStyle(at);
+          if (css.overflowX !== "visible" || css.overflowY !== "visible") {
+            const r = rect(at);
+            left = Math.max(left, r.left);
+            top = Math.max(top, r.top);
+            right = Math.min(right, r.left + r.width);
+            bottom = Math.min(bottom, r.top + r.height);
+          }
+          if (at.scrollWidth > at.clientWidth + 0.5)
+            overflow.push({ tag: at.tagName, scrollWidth: at.scrollWidth, clientWidth: at.clientWidth, overflowX: css.overflowX });
+          if (at === list) break;
+        }
+        const before = list.scrollLeft;
+        list.scrollLeft = 50;
+        const moved = list.scrollLeft;
+        list.scrollLeft = before;
+        return {
+          setting: localStorage.getItem("buzz-message-width.v1"),
+          measure: document.documentElement.style.getPropertyValue("--buzz-message-width"),
+          room: rect(live.parentElement).width,
+          row: { width: live.parentElement.clientWidth, scrollWidth: live.parentElement.scrollWidth },
+          box, frame,
+          clip: { left, top, right, bottom },
+          feed: { ...feedBox, scrollWidth: list.scrollWidth, clientWidth: list.clientWidth, moved },
+          overflow,
+          outline: style.outline, outlineOffset: style.outlineOffset, outlineColor: style.outlineColor,
+          screen: { width: screen.width, height: screen.height, dpr: devicePixelRatio, innerWidth, innerHeight },
+        };
+      },
       place: ({ id }) => ({ feed: rect(feed()), top: feed().scrollTop, box: state(id).box }),
       find: async ({ id }) => { await find(id); return true; },
       put: async ({ id, part = 0.3 }) => {

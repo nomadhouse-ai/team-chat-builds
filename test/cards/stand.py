@@ -30,6 +30,7 @@ import sys
 import threading
 import time
 import urllib.parse
+import zlib
 from collections import Counter
 from pathlib import Path
 
@@ -296,6 +297,60 @@ def page_of(code, body="<p>A card of the stand</p>"):
 
 def plain_card(run="live", more=""):
     return page_of(hostile(run, "live") + more)
+
+
+def png_pixels(path, max_y=None):
+    """Read an 8-bit non-interlaced RGB/RGBA PNG into (width, height, bpp, rows)."""
+    data = Path(path).read_bytes()
+    if data[:8] != b"\x89PNG\r\n\x1a\n":
+        raise ValueError("not a PNG")
+    at, chunks, width, height, bpp = 8, [], 0, 0, 0
+    while at < len(data):
+        size = int.from_bytes(data[at : at + 4], "big")
+        kind = data[at + 4 : at + 8]
+        body = data[at + 8 : at + 8 + size]
+        at += 12 + size
+        if kind == b"IHDR":
+            width, height, depth, color, _, _, interlace = struct.unpack(">IIBBBBB", body)
+            if depth != 8 or color not in (2, 6) or interlace != 0:
+                raise ValueError(f"unsupported PNG: depth={depth} color={color} interlace={interlace}")
+            bpp = 3 if color == 2 else 4
+        elif kind == b"IDAT":
+            chunks.append(body)
+        elif kind == b"IEND":
+            break
+    raw = zlib.decompress(b"".join(chunks))
+    stride = width * bpp
+    limit = min(height, max_y) if max_y is not None else height
+    rows, prev = [], bytes(stride)
+    for y in range(limit):
+        base = y * (stride + 1)
+        flt = raw[base]
+        row = bytearray(raw[base + 1 : base + 1 + stride])
+        if flt == 1:
+            for i in range(bpp, stride):
+                row[i] = (row[i] + row[i - bpp]) & 255
+        elif flt == 2:
+            for i in range(stride):
+                row[i] = (row[i] + prev[i]) & 255
+        elif flt == 3:
+            for i in range(stride):
+                a = row[i - bpp] if i >= bpp else 0
+                row[i] = (row[i] + ((a + prev[i]) >> 1)) & 255
+        elif flt == 4:
+            for i in range(stride):
+                a = row[i - bpp] if i >= bpp else 0
+                b = prev[i]
+                c = prev[i - bpp] if i >= bpp else 0
+                p = a + b - c
+                pa, pb, pc = abs(p - a), abs(p - b), abs(p - c)
+                pr = a if pa <= pb and pa <= pc else (b if pb <= pc else c)
+                row[i] = (row[i] + pr) & 255
+        elif flt != 0:
+            raise ValueError(f"unsupported PNG filter {flt}")
+        prev = bytes(row)
+        rows.append(prev)
+    return width, height, bpp, rows
 
 
 class Stand(mac_net.Record):
@@ -873,6 +928,7 @@ class Stand(mac_net.Record):
         self.beside()
         self.wheel()
         self.many()
+        self.width()
         self.shut()
         self.logs()
         self.fewer()
@@ -1127,6 +1183,84 @@ class Stand(mac_net.Record):
         state = self.page("until", 40, id=numbers[15], phase="lives", ms=20000)
         most = self.page("most")
         self.row("S-712 thirty cards: never more than six at once", 1 <= most <= 6 and state["came"], most=most, swept=swept, state=state["phase"])
+
+    def outline_edges(self, path, wx, wy, box, screen):
+        """Check that the card's outline is rendered distinctly on all four sides in the real screenshot."""
+        first_w, first_h, _, _ = png_pixels(path, max_y=0)
+        scale = first_w / screen["width"]
+        x0, y0 = (wx + box["left"]) * scale, (wy + box["top"]) * scale
+        x1, y1 = (wx + box["left"] + box["width"]) * scale, (wy + box["top"] + box["height"]) * scale
+        pad = max(1, round(scale))
+        png_w, _, bpp, rows = png_pixels(path, max_y=int(y1) + pad * 2 + 4)
+
+        def luma(x, y):
+            row = rows[y]
+            i = x * bpp
+            return (row[i] + row[i + 1] + row[i + 2]) / 3
+
+        inside_pts = [luma(int(x0 + (x1 - x0) * fx), int(y0 + (y1 - y0) * fy)) for fx in (0.25, 0.5, 0.75) for fy in (0.25, 0.5, 0.75)]
+        inside = sorted(inside_pts)[len(inside_pts) // 2]
+
+        def check_line(candidates, samples, horizontal):
+            best = {"seen": False, "hits": 0.0, "luma": round(inside, 1), "at": None}
+            for pos in candidates:
+                vals = [luma(s, pos) if horizontal else luma(pos, s) for s in samples]
+                hits = sum(1 for v in vals if v <= inside - 25) / len(vals)
+                med = sorted(vals)[len(vals) // 2]
+                if hits > best["hits"] or (hits == best["hits"] and med < best["luma"]):
+                    best = {"seen": inside >= 240 and hits >= 0.9, "hits": round(hits, 2), "luma": round(med, 1), "at": pos}
+            return best
+
+        xs = [int(x0 + (x1 - x0) * (0.2 + 0.6 * i / 39)) for i in range(40)]
+        ys = [int(y0 + (y1 - y0) * (0.2 + 0.6 * i / 39)) for i in range(40)]
+        return {
+            "scale": round(scale, 2), "inside": round(inside, 1),
+            "top": check_line(range(max(0, int(y0) - pad), min(len(rows), int(y0) + pad * 2 + 1)), xs, True),
+            "bottom": check_line(range(max(0, int(y1) - pad * 2 - 1), min(len(rows), int(y1) + pad + 1)), xs, True),
+            "left": check_line(range(max(0, int(x0) - pad), min(png_w, int(x0) + pad * 2 + 1)), ys, False),
+            "right": check_line(range(max(0, int(x1) - pad * 2 - 1), min(png_w, int(x1) + pad + 1)), ys, False),
+        }
+
+    def width(self):
+        """JOY-11061: in the default feed (52rem, 720 of room), the card is 720 wide, fully visible, outlined on all four sides, with no sideways scroll."""
+        hidden = self.click("Hide sidebar", wait=3)
+        try:
+            run, since = self.tag("width"), time.time()
+            code = (
+                f"const report = () => parent.postMessage({{ stand: {json.dumps(run)}, inner: innerWidth, "
+                f"scrollW: document.documentElement.scrollWidth, clientW: document.documentElement.clientWidth }}, '*');"
+                "addEventListener('resize', report); setTimeout(report, 200); report();"
+            )
+            html = page_of(code, '<div style="height:200px;background:#fff"></div>')
+            html = html.replace("<title>", "<style>html,body{background:#fff}</style><title>", 1)
+            number, state = self.lives(html, heights=(400, 200))
+            self.page("put", id=number, part=0.2)
+            time.sleep(0.8)
+            info = self.page("width", id=number)
+            said = [m for _, m in self.page.find("said", since, stand=run) if "inner" in m]
+            inner = said[-1] if said else None
+            wx, wy = self.corner()
+            self.shot("card-720-default")
+            edges = self.outline_edges(self.out / "card-720-default.png", wx, wy, info["box"], info["screen"]) if not info.get("missing") else None
+            box, frame, clip, feed = info.get("box"), info.get("frame"), info.get("clip"), info.get("feed")
+            visible = bool(frame and clip and frame["left"] >= clip["left"] - 0.5 and frame["left"] + frame["width"] <= clip["right"] + 0.5
+                           and frame["top"] >= clip["top"] - 0.5 and frame["top"] + frame["height"] <= clip["bottom"] + 0.5)
+            no_scroll = bool(feed and feed["scrollWidth"] <= feed["clientWidth"] and feed["moved"] == 0
+                             and info["row"]["scrollWidth"] <= info["row"]["width"]
+                             and inner and inner["scrollW"] <= inner["clientW"])
+            outlined = bool(edges and all(edges[side]["seen"] for side in ("top", "bottom", "left", "right"))
+                            and "solid" in (info.get("outline") or "") and info.get("outlineOffset") == "-1px")
+            fine = (hidden and state["came"] and info.get("setting") != "wide"
+                    and round(info.get("room", 0)) == 720
+                    and round(box["width"]) == 720 and round(frame["width"]) == 720
+                    and inner and inner["inner"] == 720
+                    and visible and no_scroll and outlined)
+            self.row("JOY-11061 default feed: 720 wide, fully visible, outline on all four sides, no sideways scroll", fine,
+                     hidden=hidden, setting=info.get("setting"), room=info.get("room"), box=box, frame=frame,
+                     clip=clip, feed=feed, row_box=info.get("row"), inner=inner,
+                     outline=info.get("outline"), outline_offset=info.get("outlineOffset"), edges=edges)
+        finally:
+            self.click("Show sidebar", "Open sidebar", wait=1)
 
     def fewer(self):
         """The window of these machines shows fewer than six, so the limit itself is seen at work as one of two."""

@@ -292,19 +292,19 @@ export async function apply(ctx) {
     };
 
     // Only the two widths the message gives heights for, so that the room taken before the start is the right one.
-    const wide = room - 2 >= 720 ? 720 : Math.min(360, Math.max(0, room - 2));
+    const wide = room >= 720 ? 720 : Math.min(360, Math.max(0, room));
     const session = ctx.relay.snapshot().session;
     return h("div", { ref: row, style: { width: "100vw", maxWidth: "100%" } },
       h(MessageBody, {
         row: text, session, scope: session?.scope, media: session?.media ?? (() => undefined),
         participantProfiles: session?.profiles.snapshot(), onOpenLink: open, canOpenLink: canOpen,
       }),
-      // An outline: a border would take its pixels from the frame, and the card would scroll by them.
+      // An outline drawn inside the edge: a border would take its pixels from the frame, and the card would scroll by them.
       h("div", {
         "data-nomad-card": phase,
         style: {
           position: "relative", width: wide, height: (phase === "lives" && tall) || data.heights[wide === 720 ? 720 : 360],
-          margin: "var(--space-1) 1px 1px", outline: "1px solid var(--border-prominent)", overflow: "hidden",
+          margin: "var(--space-1) 0 0", outline: "1px solid var(--border-prominent)", outlineOffset: "-1px", overflow: "hidden",
         },
       },
       phase === "waits" || h(Frame, {

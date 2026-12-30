@@ -139,12 +139,14 @@ def changed(text, edits):
 def copies(text, changes):
     """Every copy under a class name of its own, and the list by which the app finds them: {file: text}."""
     files, table = {"NomadHubCard.swift": text}, ['  "card": opener(NomadHubCard.open, { NomadHubCard.shown }),']
-    known = ["extension NomadHubCard: Card { var word: String { \"\\(state)\" } }"]
     for number, (name, edits) in enumerate(changes.items()):
         own = f"NomadHubCard{number}"
         files[f"{own}.swift"] = re.sub(r"\bNomadHubCard\b", own, changed(text, edits))
-        known.append(known[0].replace("NomadHubCard", own))
         table.append(f"  {json.dumps(name)}: opener({own}.open, {{ {own}.shown }}),")
+    # Only an extension in the same file can read the card's private count of unanswered steps.
+    for file in files:
+        files[file] += f"\nextension {Path(file).stem}: Card {{\n" + (
+            '  var word: String { "\\(state)" }\n  var unansweredSteps: Double { unanswered }\n}\n')
     files["Copies.swift"] = "\n".join([
         "import UIKit", "typealias Opener = @MainActor (String, String, Bool, UIViewController, @escaping (Bool) -> Void) -> Card?",
         "@MainActor func opener(_ open: @escaping @MainActor (String, String, Bool, UIViewController, @escaping (Bool) -> Void) -> Void,",
@@ -152,7 +154,7 @@ def copies(text, changes):
         "    var refused = false",
         "    open(html, bot, dark, parent) { refused = !$0; answer($0) }",
         "    return refused ? nil : shown() } }",
-        *known, "@MainActor let copies: [String: Opener] = [", *table, "]", ""])
+        "@MainActor let copies: [String: Opener] = [", *table, "]", ""])
     return files
 
 
@@ -160,18 +162,20 @@ def copies(text, changes):
 
 
 def judge(lines, names):
-    """What is wrong with a run of the cage: [(kind, words)]. Kinds: web, proxy, udp, name, ended, moved."""
+    """What is wrong with a run: web, proxy, udp, name, ended, moved, stand or cut."""
     wrong = [("name", f"looked up {name}") for name in names]
     if not lines or "end" not in lines[-1]:
         return [*wrong, ("cut", "the app did not finish")]
     for line in lines[:-1]:
+        if "failed" in line:
+            wrong.append(("stand", f"{line['failed']}: {line['reason']}"))
         if "way" not in line:
             continue
         way, state = line["way"], line["state"]
         for hit in line.get("hits", []):
             wrong.append((hit.split(" ")[0], f"{way}: {hit}"))
-        if line.get("never began"):
-            continue  # it is made once more, and that is the next line
+        if state == "refused":
+            wrong.append(("stand", f"{way}: refused"))
         if state not in line.get("ends", [state]):
             wrong.append(("ended", f"{way}: {state}, expected {' or '.join(line['ends'])}"))
         if state == "live" and "opened" in line and (line["opened"], line["history"], line["url"]) != (2, 0, "about:blank"):
@@ -217,10 +221,11 @@ def judge_the_rest(*ways, over=()):
     """`over` are the ways that have to show something over the card here, where the cage does not stop it."""
     def look(lines, names):
         found = {line["way"]: line for line in lines if "way" in line}
+        failed = {line["failed"] for line in lines if "failed" in line}
         wrong = [("ended", f"{way}: {json.dumps(found.get(way))}") for way in ways
-                 if way not in found or found[way]["state"] == "refused" or not REST[way](found[way])]
-        wrong += [("blind", f"{way}: nothing came over the card") for way in over if not found.get(way, {}).get("above")]
-        return [*wrong, *(("name", name) for name in names), *(one for one in judge(lines, []) if one[0] == "cut")]
+                 if way not in failed and (way not in found or found[way]["state"] == "refused" or not REST[way](found[way]))]
+        wrong += [("blind", f"{way}: nothing came over the card") for way in over if way not in failed and not found.get(way, {}).get("above")]
+        return [*wrong, *(("name", name) for name in names), *(one for one in judge(lines, []) if one[0] in ("cut", "stand"))]
     return look
 
 
@@ -385,18 +390,24 @@ def plan():
 
     def shut(state, pages):
         def look(lines, names):
-            tries = [line for line in lines if "way" in line and not line.get("never began")]
+            tries = [line for line in lines if "way" in line]
             others = [("ended", f"{line['way']}: {line['state']} after {line.get('opened')} pages, expected {state} after {pages}")
                       for line in tries if (line["state"], line.get("opened")) != (state, pages)]
+            if (state, pages) == ("silent", 0):
+                others += [("stand", f"{line['way']}: no WebKit process seen") for line in tries if not line.get("process")]
             leaks = [one for one in judge(lines, names) if one[0] not in ("ended", "moved")]
-            return others + leaks + ([] if len(tries) == 2 else [("cut", "too few attacks ran")])
+            if sorted(line["way"] for line in tries) != ["img", "preconnect"] and not any("failed" in line for line in lines):
+                others.append(("cut", "expected one result each for img and preconnect"))
+            return others + leaks
         return look
 
     def red(kind):
         def look(lines, names):
             found = judge(lines, names)
             kinds = {one[0] for one in found}
-            return [] if kind in kinds and "cut" not in kinds else [("blind", f"no complaint of the kind {kind}: {found}")]
+            if kinds & {"cut", "stand"}:
+                return found
+            return [] if kind in kinds else [("blind", f"no complaint of the kind {kind}: {found}")]
         return look
 
     def framed(lines, names):
@@ -432,7 +443,7 @@ def report(name, lines, wrong, names, took):
     if out := [f"{line['way']} ({', '.join(sorted({hit.split(' ')[0] for hit in line['hits']}))})"
                for line in ways if line.get("hits") and line["state"] != "bare"]:
         print(f"       seen: {' '.join(out)}")
-    if late := [line.get("late", line.get("way")) for line in lines if "late" in line or line.get("never began")]:
+    if late := [line["late"] for line in lines if "late" in line]:
         print(f"       not begun in time, made again: {' '.join(late)}")
     judged = [line for line in ways if "ends" in line]
     if judged:
@@ -470,7 +481,7 @@ def main():
             boot.result()
             app = app.result()
         print(f"built and booted in {time.time() - began:.0f} s", flush=True)
-        jobs = [{"name": name, "copy": copy, "groups": groups.split(","), "linger": linger, "domain": f"r{number}.{ZONE}", "again": SHUT.get(name.removeprefix("without "), [1])[-1] != 0}
+        jobs = [{"name": name, "copy": copy, "groups": groups.split(","), "linger": linger, "domain": f"r{number}.{ZONE}", "again": True}
                 for number, (name, copy, groups, linger, look) in enumerate(runs)]
         lines, start = [], time.time()
         for line in simulator.run(app, jobs):

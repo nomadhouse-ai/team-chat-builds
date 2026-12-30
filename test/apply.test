@@ -1112,8 +1112,10 @@ class Card(unittest.TestCase):
                 added = [line[1:] for line in section.splitlines() if line.startswith("+")]
                 if "cardButton(" in "".join(added):
                     paths.append(section.splitlines()[0])
-                    self.assertIn("isMember", "".join(added))
-                    self.assertIn("readAllMessages != null", "".join(added))
+                    calls = re.findall(r"cardButton\((.*?)\)", "".join(added), re.S)
+                    self.assertEqual(len(calls), 1)
+                    live = [part.strip() for part in calls[0].split(",") if "live" in part]
+                    self.assertEqual(live, ["live: isMember && readAllMessages != null"])
                     self.assertNotIn("onTap", "".join(added))
         self.assertCountEqual(paths, ["lib/features/channels/channel_detail_page/message_bubble.dart",
                                      "lib/features/channels/thread_detail_page/thread_message.dart"])

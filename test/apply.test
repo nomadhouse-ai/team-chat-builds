@@ -1084,7 +1084,9 @@ class Card(unittest.TestCase):
         self.assertEqual(hashlib.sha256((self.frame + "\n").encode()).hexdigest(), self.FRAME)
 
     def test_the_phone_bots_are_the_agreed_ones(self):
-        expected = []
+        # The Mac's list is the agreed one: neither can change alone.
+        mac = (ROOT / "mac/files/src/bundled/nomad-card/bots.js").read_text()
+        expected = re.findall(r'"([^"]*)"', re.search(r"nomadCardBots: \[(.*?)\]", mac, re.S)[1])
         source = (LAYER / "files/lib/nomadhub/card_bots.dart").read_text()
         keys = re.findall(r"'([^']*)'", source)
         self.assertEqual(keys, expected)

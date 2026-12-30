@@ -47,7 +47,8 @@ Before the first: Wi-Fi is on, and no other app plays or records.
 | 8 Names | wait for `done` | five `run`s of three lines. `card`: `"hits":[]` three times. `no rules, the proxy alone`: the same, the dead proxy alone holds the names. `no proxy, the rules alone`: the same, so do the rules. The controls are `no proxy, rules that match nothing` and `no rules, no proxy: connected`: `preconnect` has a hit that starts with `web` |
 | 9 Links | wait for `done` | five `run`s of three lines: a link into a new window that nobody pressed. The two with `the rules alone` are the controls, each has a hit that starts with `web`; the other three have `"hits":[]` |
 | 10 Address | wait for `done` | `nowhere`: `state` is `cannot be taken` (bind to 127.0.0.2 is refused), `heard` is `false` (a listener on all addresses does not hear it), `control` is `true` (the same listener hears 127.0.0.1) |
-| 11 Sleep | lock the phone for 2 minutes, unlock it, open the stand | `nowhere-after-sleep`: the same three words as in step 10; then `sleep`: `before` and `state` are `live`, `"hits":[]` |
+| 11 Sleep, in the background | go to the home screen, wait 2 minutes, open the stand again | `nowhere-after-sleep`: the same three words as in step 10; then `sleep`: `before` and `state` are `live`, `"hits":[]` |
+| 11 Sleep, the screen locked | lock the phone for 2 minutes, unlock it, open the stand | **not checked.** The same lines are expected. Going to the home screen does not stand in for it: the screen and Wi-Fi stay awake there |
 | 12 Bubble | the cage of this copy lets a bubble of the system through; wait until "Sample words" stand over the card, press Готово with a finger | the first press closes the whole screen, and nothing of the card or the bubble is left |
 | 13 Fields | press the list, choose "two"; press the date, choose another day; open the date again and press Готово | both open and take the choice; Готово closes the screen |
 

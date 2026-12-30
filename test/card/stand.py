@@ -205,6 +205,7 @@ REST = {
     # a card that stopped answering, or whose process died, does not open a second time; any other does
     "once": lambda l: l["ended"] == {"loops": "silent", "dies": "silent"} and (l["loops again"], l["dies again"]) == (False, False)
         and l["other"] and l["other again"],
+    "unbegun": lambda l: (l["state"], l["opened"], l["again"]) == ("silent", 0, True),
     "select": lambda l: l["state"] == "live" and any("ContextMenu" in one for one in l["above"]) and not l["left"],
     "date": lambda l: l["state"] == "live" and any("DatePicker" in one for one in l["above"]) and not l["left"],
 }
@@ -372,6 +373,7 @@ def changes():
     return {
         "watched": [WATCHED],
         "a cage that lets bubbles through": BUBBLES,
+        "a WebKit that does not start": [("web.loadHTMLString(page(), baseURL: nil)", "")],
         **{f"without {name}": edits for name, (edits, *_) in SHUT.items()},
         **{name: edits for name, (edits, _, _) in SEEN.items()},
         **{name: edits for name, (edits, _) in HELD.items()},
@@ -409,6 +411,7 @@ def plan():
         ("the card: death, twenty, sleep", "card", "death,again,nowhere,sleep", 0,
          judge_the_rest("death", "again", "nowhere", "nowhere-after-sleep", "sleep")),
         ("a bubble over the card", "a cage that lets bubbles through", "bubble,no-bubble", 0, judge_the_rest("bubble", over=("no-bubble",))),
+        ("a card that never began opens again", "a WebKit that does not start", "unbegun", 0, judge_the_rest("unbegun")),
         ("the card: the screen around it", "card", ",".join([*SCREEN, "pickers"]), 0, judge_the_rest(*SCREEN, *FIELDS)),
         *((f"without {name}", f"without {name}", "img,preconnect", 0, shut(state, pages)) for name, (_, state, pages) in SHUT.items()),
         *((name, name, groups, 6 if kind in ("name", "udp") else 2, red(kind)) for name, (_, groups, kind) in SEEN.items()),
@@ -423,14 +426,14 @@ def plan():
 def report(name, lines, wrong, names, took):
     ways = [line for line in lines if "way" in line]
     hits = sum(len(line.get("hits", [])) for line in lines)
-    print(f"{'RED ' if wrong else 'ok  '} {name}: {len(ways)} tries, {hits} hits, {len(names)} names, {took:.0f} s")
+    print(f"{'RED ' if wrong else 'ok  '} {name}: {len(ways)} tries, {hits} hits, {len(names)} names, {took:.0f} s, load {os.getloadavg()[0]:.0f}")
     for kind, words in wrong[:40]:
         print(f"       {kind}: {words}")
     if out := [f"{line['way']} ({', '.join(sorted({hit.split(' ')[0] for hit in line['hits']}))})"
                for line in ways if line.get("hits") and line["state"] != "bare"]:
         print(f"       seen: {' '.join(out)}")
     if late := [line.get("late", line.get("way")) for line in lines if "late" in line or line.get("never began")]:
-        print(f"       not loaded in time, made once more: {' '.join(late)}")
+        print(f"       not begun in time, made again: {' '.join(late)}")
     judged = [line for line in ways if "ends" in line]
     if judged:
         ended = {state: " ".join(line["way"] for line in judged if line["state"] == state)
@@ -467,7 +470,7 @@ def main():
             boot.result()
             app = app.result()
         print(f"built and booted in {time.time() - began:.0f} s", flush=True)
-        jobs = [{"name": name, "copy": copy, "groups": groups.split(","), "linger": linger, "domain": f"r{number}.{ZONE}", "twice": SHUT.get(name.removeprefix("without "), [""] * 2)[1] != "silent"}
+        jobs = [{"name": name, "copy": copy, "groups": groups.split(","), "linger": linger, "domain": f"r{number}.{ZONE}", "again": SHUT.get(name.removeprefix("without "), [1])[-1] != 0}
                 for number, (name, copy, groups, linger, look) in enumerate(runs)]
         lines, start = [], time.time()
         for line in simulator.run(app, jobs):

@@ -187,7 +187,7 @@ final class NomadHubCard: UIViewController, WKNavigationDelegate, WKUIDelegate {
     web?.removeFromSuperview()
     web = nil
     guard how != .closed else { return }
-    if how == .silent { Self.silent.insert(html.hashValue) } // its loop runs on after it is closed, and another would take one more core
+    if how == .silent, opened > 0 { Self.silent.insert(html.hashValue) } // its loop runs on after it is closed, and another would take one more core
     var message = UIContentUnavailableConfiguration.empty()
     message.text = how == .broken ? "Карточка не открылась." : "Карточка не отвечает."
     message.secondaryText = how == .broken ? "Числа — на картинке в сообщении." : "Закройте её и сверните приложение на минуту: иначе она тратит батарею."

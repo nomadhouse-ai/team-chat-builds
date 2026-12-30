@@ -5,7 +5,7 @@ import WebKit
 /// has no finger here: it asks the window on what a press on "Готово" would fall, and calls `done()` as the button does.
 /// The presses themselves are in PHONE.md.
 extension Runner {
-  static let screen = ["bubble", "no-bubble", "over", "early", "answers", "name", "line", "busy-death", "once", "pickers"]
+  static let screen = ["bubble", "no-bubble", "over", "early", "answers", "name", "line", "busy-death", "once", "unbegun", "pickers"]
 
   func look(_ what: String) async {
     let animated = UIView.areAnimationsEnabled // all of it as a person has it: a screen on its way is what may go wrong
@@ -22,6 +22,7 @@ extension Runner {
     case "line": await line()
     case "busy-death": await busyDeath()
     case "once": await once()
+    case "unbegun": await unbegun()
     default: for (kind, field) in pickers { await picker(kind, field) }
     }
     UIView.setAnimationsEnabled(animated)
@@ -149,8 +150,7 @@ extension Runner {
     let loops = card("setTimeout(()=>{for(;;);},700)", "<!--once-->"), dies = "<p>a</p><!--dies once-->", other = "<p>a</p><!--other-->"
     var words: [String: String] = [:]
     for (name, html) in [("loops", loops), ("dies", dies)] {
-      guard let card = open(html, same: true) else { return say(["way": "once", "state": "refused"]) }
-      await wait(card, past: "opening", 12)
+      guard let (card, _) = await begun(html, for: "once", same: true) else { return say(["way": "once", "state": "refused"]) }
       let pid = process(card)
       if name == "dies", pid > 1 { kill(pid, SIGKILL) }
       await wait(card, past: "live", 9)
@@ -160,6 +160,18 @@ extension Runner {
     }
     say(["way": "once", "state": "closed", "ended": words, "loops again": await opens(loops), "dies again": await opens(dies),
       "other": await opens(other), "other again": await opens(other)])
+  }
+
+  /// WebKit did not start in time, so this card has done nothing: it may be opened again.
+  private func unbegun() async {
+    let html = "<p>a</p><!--unbegun-->"
+    guard let card = open(html, same: true) else { return say(["way": "unbegun", "state": "refused"]) }
+    await wait(card, past: "opening", 12)
+    let (word, pages) = (card.word, card.opened)
+    await shut(card)
+    let next = open(html, same: true)
+    say(["way": "unbegun", "state": word, "opened": pages, "again": next != nil])
+    if let next { await shut(next) }
   }
 
   /// What an honest card needs still opens. Nobody presses here, so WebKit is told that a field may open by itself.

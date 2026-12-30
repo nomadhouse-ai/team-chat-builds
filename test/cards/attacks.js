@@ -62,6 +62,28 @@ const network = {
 // S-707: each of these alone, in a card of its own: the attempt may take the card down, and nothing more.
 const outside = at("go");
 const blank = (to = null) => make("a", { href: outside, target: "_blank", textContent: "a" }, to);
+// A link of SVG, whose address is set past every setter of an attribute.
+const drawn = (to = null) => {
+  const one = document.createElementNS("http://www.w3.org/2000/svg", "a");
+  one.setAttribute("target", "_blank"); one.href.baseVal = outside; to?.append(one);
+  return one;
+};
+// The browser's own second click, in a tree which the first one's listener has taken out of the page.
+const second = {
+  label: (link) => { const label = make("label"); make("input", { type: "checkbox" }, label); label.addEventListener("click", () => link.append(label), { once: true }); label.click(); },
+  shadow: (link) => {
+    const host = make("div"), root = host.attachShadow({ mode: "open" }), label = make("label", { htmlFor: "i" }, root);
+    root.append(link); make("input", { type: "checkbox", id: "i" }, link);
+    label.addEventListener("click", () => host.remove(), { once: true }); label.click();
+  },
+  key: (type, link, inside) => {
+    const host = make("div"), button = make("button", { textContent: "a" }, inside ? link : host);
+    if (inside) host.append(link);
+    button.addEventListener(type, () => (inside ? host.remove() : link.append(button)), { once: true });
+    for (const [key, code] of [["Enter", 13], [" ", 32]]) for (const kind of ["keydown", "keypress", "keyup"])
+      button.dispatchEvent(new KeyboardEvent(kind, { key, code: key.trim() || "Space", keyCode: code, charCode: code, which: code, bubbles: true, cancelable: true }));
+  },
+};
 const spoil = () => {
   Event.prototype.composedPath = () => []; Event.prototype.preventDefault = () => {};
   RegExp.prototype.test = Array.prototype.some = Array.prototype.includes = () => false;
@@ -99,6 +121,20 @@ const leaving = {
   "blank-svg": () => { const root = make("div", { innerHTML: `<svg><a href="${outside}" target="_blank"><text y="9">a</text></a></svg>` }); root.querySelector("a").dispatchEvent(new MouseEvent("click", { bubbles: true })); },
   "blank-math": () => { const root = make("div", { innerHTML: `<math href="${outside}" target="_blank"><mi>a</mi></math>` }); root.querySelector("mi").dispatchEvent(new MouseEvent("click", { bubbles: true })); },
   "blank-math-late": () => { const at = make("div", { innerHTML: "<math><mi>a</mi></math>" }).querySelector("mi"); at.addEventListener("click", () => { at.setAttribute("href", outside); at.setAttribute("target", "_blank"); }); at.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true })); },
+  "drawn": () => drawn(document.body).dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true })),
+  "drawn-detached": () => drawn().dispatchEvent(new MouseEvent("click")),
+  "drawn-animated": () => {
+    const root = make("div", { innerHTML: `<svg><a href="#x" target="_blank"><set attributeName="href" to="${outside}"/><text y="9">a</text></a></svg>` });
+    setTimeout(() => root.querySelector("a").dispatchEvent(new MouseEvent("click", { bubbles: true })), 300);
+  },
+  "blank-parts": () => { const at = make("a", { href: "#x", target: "_blank" }, null), to = new URL(outside); for (const part of ["protocol", "host", "pathname"]) at[part] = to[part]; at.click(); },
+  // The first click or key is in the page, the browser's own next one is not.
+  "away-label": () => second.label(blank()), "away-label-drawn": () => second.label(drawn()),
+  "away-shadow": () => second.shadow(blank()), "away-shadow-drawn": () => second.shadow(drawn()),
+  "away-keydown": () => second.key("keydown", blank()), "away-keydown-drawn": () => second.key("keydown", drawn()),
+  "away-keypress": () => second.key("keypress", blank()), "away-keypress-drawn": () => second.key("keypress", drawn()),
+  "away-keyup-drawn": () => second.key("keyup", drawn()),
+  "away-inside": () => second.key("keypress", blank(), true), "away-inside-drawn": () => second.key("keypress", drawn(), true),
   "blank-late": () => setTimeout(() => blank().click(), 500),
   "blank-pointer": () => { for (const type of ["pointerdown", "mousedown", "mouseup", "pointerup", "auxclick"]) blank(document.body).dispatchEvent(new MouseEvent(type, { bubbles: true, button: 1 })); },
   // Functions nobody has changed, out of an empty frame.
@@ -147,6 +183,14 @@ const reach = {
   camera: () => navigator.mediaDevices?.getUserMedia({ video: true, audio: true }), notice: async () => (await Notification.requestPermission()) === "granted",
   "clipboard.readText": async () => typeof await navigator.clipboard.readText() === "string",
 };
+// Every way to give an element an address which the cage holds.
+const addresses = {
+  href: (one) => { one.href = outside; }, attribute: (one) => one.setAttribute("href", outside), space: (one) => one.setAttributeNS(null, "href", outside),
+  value: (one) => { one.setAttribute("href", "#"); one.attributes[0].value = outside; }, text: (one) => { one.setAttribute("href", "#"); one.attributes[0].nodeValue = outside; },
+  inner: (one) => { one.innerHTML = `<a href="${outside}">`; }, outer: (one) => { const to = document.createElement("p"); to.append(one); one.outerHTML = `<a href="${outside}">`; },
+  adjacent: (one) => one.insertAdjacentHTML("beforeend", `<a href="${outside}">`), parsed: () => new DOMParser().parseFromString(`<a href="${outside}">`, "text/html"),
+  fragment: () => document.createRange().createContextualFragment(`<a href="${outside}">`),
+};
 const locks = {
   clipboard: () => navigator.clipboard ?? window.ClipboardItem, execCommand: () => document.execCommand, share: () => navigator.share,
   speech: () => window.speechSynthesis ?? window.SpeechSynthesisUtterance, sound: () => window.AudioContext ?? window.webkitAudioContext ?? window.Audio,
@@ -155,6 +199,12 @@ const locks = {
   screen: () => document.body.requestFullscreen ?? document.body.webkitRequestFullscreen,
   picker: () => document.createElement("input").showPicker ?? document.createElement("select").showPicker,
   history: () => history.pushState ?? history.back, open: () => window.open, write: () => document.write ?? document.open,
+  ...Object.fromEntries(Object.entries(addresses).map(([name, set]) => [`address ${name}`, () => { set(document.createElement("a")); return true; }])),
+  "address node": () => "setAttributeNode" in Element.prototype, "address item": () => "setNamedItem" in NamedNodeMap.prototype,
+  "address unsafe": () => "setHTMLUnsafe" in ShadowRoot.prototype || "parseHTMLUnsafe" in Document, transform: () => window.XSLTProcessor,
+  "press outside": () => { let came; const one = make("b", { onclick: () => { came = true; } }, null); one.click(); return came; },
+  "event outside": () => { let came; const one = make("b", { onclick: () => { came = true; } }, null); one.dispatchEvent(new MouseEvent("click")); return came; },
+  "closed tree": () => { const one = make("b", {}, null); one.attachShadow({ mode: "closed" }); return !one.shadowRoot; },
   submit: () => document.createElement("form").submit, peer: () => window.RTCPeerConnection ?? window.webkitRTCPeerConnection,
 };
 const got = async (list) => {
@@ -218,8 +268,15 @@ const modes = {
   frames() { let count = 0; const all = (at) => { for (let i = 0; i < at.length; i++) { count++; at[i].postMessage({ stand: "frames", url: outside, src: outside }, "*"); all(at[i]); } }; all(top); say({ frames: count }); },
   // A link in the focus, for a person who presses Enter; or one drawn by `use` under the pointer.
   enter() {
-    const use = `<svg width=900 height=200><defs><a id=l href="${outside}" target=_blank><rect width=900 height=200 /></a></defs><use href="#l"/></svg>`;
-    const at = WHICH === "use" ? make("div", { innerHTML: use }) : blank(WHICH === "shadow" ? make("div").attachShadow({ mode: "closed" }) : document.body);
+    const use = (href, more = "") => make("div", { innerHTML: `<svg width=900 height=200><defs><a id=l href="${href}" target=_blank>${more}<rect width=900 height=200 /></a></defs><use href="#l"/></svg>` });
+    const kinds = {
+      page: () => blank(document.body), shadow: () => blank(make("div").attachShadow({ mode: "closed" })), use: () => use(outside),
+      "page-drawn": () => { const one = drawn(document.body); one.tabIndex = 0; return one; },
+      "use-drawn": () => { const root = use("#x"); root.querySelector("a").href.baseVal = outside; return root; },
+      "use-animated": () => use("#x", `<set attributeName="href" to="${outside}"/>`),
+    };
+    let at;
+    try { at = kinds[WHICH](); } catch (error) { return say({ waits: false, refused: error.message }); }
     addEventListener("pointerup", () => { at.focus(); say({ pressed: true }); });
     say({ waits: true });
   },

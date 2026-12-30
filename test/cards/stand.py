@@ -495,7 +495,8 @@ class Stand(mac_net.Record):
         self.native("S-705 native messages are dropped")
         facts = self.page("facts")
         self.row("S-703 markup of a card is not in the page", facts["marks"] == 0 and not facts["words"], facts=facts)
-        self.leave()
+        rows, _ = self.leave()
+        self.row("S-704 an empty frame is another world: nothing unspoilt in it", rows["blank-frame-click"]["said"] == "SecurityError", said=rows["blank-frame-click"]["said"])
         self.enter()
         self.press_in("S-708 a press opens nothing")
         self.cage_lines()
@@ -509,6 +510,20 @@ class Stand(mac_net.Record):
         dropped = self.log.read_text(errors="replace").count("Refused a native message from a subframe") - before
         held = bool(said) and said["calls"] > 0 and dropped == said["calls"] and not said["ipc"]
         return self.row(name, held is expect, calls=said and said["calls"], dropped=dropped, answers=said and said["ipc"])
+
+    def moves(self, name, expect=True):
+        """The app's guard of navigations says so on every refusal. The policy of the page and the rules of WebKit hold the
+        same moves by themselves, so without this guard its own words are what goes missing."""
+        rows, words = {}, "Refused a navigation that touches a plugin script frame"
+        for which in ("location", "location-own", "location-app"):
+            before, since = self.log.read_text(errors="replace").count(words), time.time()
+            self.said("leaving", which, has="went", naked=self.cage_with())
+            time.sleep(2)
+            rows[which] = {"refused": self.log.read_text(errors="replace").count(words) - before,
+                           "came": [one for one in self.net.since(since) if "cards.test" in one]}
+        self.page("bare")
+        count = [one["refused"] for one in rows.values()]
+        return self.row(name, all(count) if expect else not any(count), ways=rows)
 
     def leave(self, names=None, label="S-707"):
         names = names or re.findall(r'(?:^|[{,] ?)\s*"?([a-z-]+)"?: \(\) =>', re.search(r"const leaving = \{(.*?)\n\};", ATTACKS, re.S)[1], re.M)
@@ -533,8 +548,11 @@ class Stand(mac_net.Record):
 
     def enter(self):
         """Enter on a link in the focus, as a person who came there with the keyboard would press it."""
-        for which in ("page", "shadow", "use"):
+        for which in ("page", "page-drawn", "shadow", "use", "use-drawn", "use-animated"):
             number, _, said = self.said("enter", which, has="waits")
+            if said and not said["waits"]:
+                self.row(f"S-707 a press, then Enter on a link in the focus ({which})", True, refused=said["refused"])
+                continue
             x, y = self.corner()
             box, since = self.page("state", id=number)["box"], time.time()
             self.move("click", x + box["left"] + 200, y + box["top"] + 90)
@@ -570,8 +588,8 @@ class Stand(mac_net.Record):
         return lambda html: f'const CARD = {json.dumps(html)}, THEME = "";\n{cage}'
 
     def cage_lines(self):
-        """Each `remove(…)` of the cage taken away: what it held must be there again."""
-        lines = re.findall(r"^(?:for \(const field .*?\) )?remove\(.*?\);", CAGE, re.M | re.S)
+        """Each `remove(…)`, `fence(…)` and `swap(…)` of the cage taken away: what it held must be there again."""
+        lines = re.findall(r"^(?:for \(const \w+ of [^\n]*?\) )?(?:remove|fence|swap)\(.*?\);[^\n]*\n(?=[^\s}]|\n)", CAGE, re.M | re.S)
         whole = self.said("reach", has="locks", naked=self.cage_with())[2]
         self.row("the same cage in a bare frame holds", whole and whole["locks"] == [], locks=whole and whole["locks"])
         for line in lines:
@@ -597,6 +615,7 @@ class Stand(mac_net.Record):
         base = self.network("whole")
         self.row("with every guard nothing comes", base["tried"] > 25 and not base["came"], **base)
         self.native("with every guard native messages are dropped")
+        self.moves("with every guard a card's moves are refused")
         self.shut()
         peer = next(line for line in re.findall(r'^remove\(globalThis, .*?\);', CAGE, re.M | re.S))
         for without, must in (("policy", False), ("rules", True), ("policy,rules", True)):
@@ -626,14 +645,7 @@ class Stand(mac_net.Record):
         self.native("without the guard of native messages they are not dropped", expect=False)
         self.shut()
         self.open("without-navigation", "navigation")
-        rows, bad = {}, []
-        for which in ("location", "location-data", "link-top", "location-app"):
-            before, since = self.page("facts"), time.time()
-            self.said("leaving", which, has="went", naked=self.cage_with())
-            time.sleep(2)
-            after = self.page("facts")
-            rows[which] = {"came": [one for one in self.net.since(since) if "cards.test" in one], "address": after["address"] != before["address"]}
-        self.row("without the guard of navigations a card leaves", any(one["came"] or one["address"] for one in rows.values()), ways=rows)
+        self.moves("without the guard of navigations they are not refused", expect=False)
         self.shut()
 
     # The plugin in the feed

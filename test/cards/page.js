@@ -101,11 +101,17 @@ export default async function ({ ctx, createRoot, send, args: { do: what, ...arg
         words: document.body.innerText.includes("STANDMARK") }),
       place: ({ id }) => ({ feed: rect(feed()), top: feed().scrollTop, box: state(id).box }),
       put: async ({ id, part = 0.3 }) => {
-        // A row far from the screen is not in the page: walk down from the top until it is.
-        if (!row(id)) for (feed().scrollTop = 0; !row(id); await pause(80)) {
-          const list = feed(), was = list.scrollTop;
-          list.scrollTop += 400;
-          if (list.scrollTop === was) throw new Error("the row is nowhere in the feed");
+        // A row far from the screen is not in the page. The feed corrects its place as rows are measured, so walk up from
+        // the newest message and give up only when nothing moves for a while.
+        const way = [];
+        for (let still = 0, list = feed(), first = !row(id); !row(id); await pause(120)) {
+          list = feed();
+          const was = list.scrollTop;
+          list.scrollTop = first ? list.scrollHeight : was - 300;
+          first = false;
+          still = Math.abs(list.scrollTop - was) < 1 ? still + 1 : 0;
+          way.push(Math.round(list.scrollTop));
+          if (still > 15 || way.length > 400) throw new Error(`the row is nowhere in the feed: ${way.length} steps ${way.slice(0, 5)} … ${way.slice(-3)} of ${list.scrollHeight}, ${document.querySelectorAll("[data-channel-timeline] [data-message-id]").length} rows`);
         }
         for (let turn = 0; turn < 5; turn++) {
           const list = feed();

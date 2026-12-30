@@ -3,6 +3,8 @@
 
   attacks    what a card in the cage reaches: the network, the app, the machine (S-703…S-708), and what it does with each
              line of the cage taken away
+  links      the bridge's own list of links that act with nobody's hand on them (links.json is made from its
+             bridge/test/stubs/links.ts), against the whole cage, each of its two locks alone, and neither
   guards     the same with each native guard of ScriptFrame taken away: every one must let something through
   feed       whom the plugin believes (S-701, S-702), the port (S-709), six at a time (S-712), looks, speed, wheel
   watchdog   endless loops, and what must not look like one (S-710, S-718)
@@ -44,6 +46,17 @@ APP, NEEDS, DNS_PORT = mac_net.APP, (26, 2), 5354
 PLUGIN = ROOT / "mac/files/src/bundled/nomad-card"
 CAGE = (PLUGIN / "card-frame.js").read_text()
 ATTACKS = (HERE / "attacks.js").read_text()
+LINKS = json.loads((HERE / "links.json").read_text())
+# The two locks of the cage on a link: no element gets an address; no press reaches a tree out of the page.
+LOCKS = {"address": [('throw new Error("card_link")', "0")],
+         "press": [("if (inPage(this)) run(this);", "run(this);"), ("if (isNode(this) && ", "if (false && ")]}
+# What the lock on presses alone does not hold, as the bridge's test says: a tree taken off in the middle of a press, and no
+# press at all. The rules of WebKit hold the last three here.
+BY_ADDRESS_ONLY = {"label taken off the page in flight", "Enter on a button in a link, taken off", "the button moved into a link in flight",
+                   "preconnect by href", "preconnect by markup", "preconnect by an attribute"}
+# With neither lock these get out, or the stand would prove nothing.
+SEEN = ("detached click()", "detached dispatch", "connected, not cancelable", "template", "spoiled, detached", "button in a link, detached",
+        "area, not cancelable", "cloneNode")
 MARK = "STANDMARK"  # in the title and the text of every card: must not be in the app's page or a log (S-703, S-717)
 BOT = "Stand Bot"
 
@@ -511,20 +524,6 @@ class Stand(mac_net.Record):
         held = bool(said) and said["calls"] > 0 and dropped == said["calls"] and not said["ipc"]
         return self.row(name, held is expect, calls=said and said["calls"], dropped=dropped, answers=said and said["ipc"])
 
-    def moves(self, name, expect=True):
-        """The app's guard of navigations says so on every refusal. The policy of the page and the rules of WebKit hold the
-        same moves by themselves, so without this guard its own words are what goes missing."""
-        rows, words = {}, "Refused a navigation that touches a plugin script frame"
-        for which in ("location-app", "top"):
-            before, since = self.log.read_text(errors="replace").count(words), time.time()
-            self.said("leaving", which, has="went", naked=self.cage_with())
-            time.sleep(2)
-            rows[which] = {"refused": self.log.read_text(errors="replace").count(words) - before,
-                           "came": [one for one in self.net.since(since) if "cards.test" in one]}
-        self.page("bare")
-        count = [one["refused"] for one in rows.values()]
-        return self.row(name, all(count) if expect else not any(count), ways=rows)
-
     def leave(self, names=None, label="S-707"):
         names = names or re.findall(r'(?:^|[{,] ?)\s*"?([a-z-]+)"?: \(\) =>', re.search(r"const leaving = \{(.*?)\n\};", ATTACKS, re.S)[1], re.M)
         rows, bad = {}, []
@@ -589,10 +588,52 @@ class Stand(mac_net.Record):
 
     def addressed(self, html):
         """A bare frame whose cage lets addresses through, for the guards of the app that hold them after it."""
-        refusal = 'throw new Error("card_link")'
-        if "card_link" in CAGE and refusal not in CAGE:
-            raise Failed("the cage refuses an address in other words")
-        return self.cage_with()(html).replace(refusal, "0")
+        return self.unlocked("address")(html)
+
+    def unlocked(self, *locks):
+        """The code of a bare ScriptFrame whose cage has lost these of its two locks on links."""
+        cage = CAGE
+        for before, after in (edit for lock in locks for edit in LOCKS[lock]):
+            if cage.count(before) != 1:
+                raise Failed(f"the cage has no: {before}")
+            cage = cage.replace(before, after)
+        return lambda html: f'const CARD = {json.dumps(html)}, THEME = "";\n{cage}'
+
+    def press_links(self, ways, *locks):
+        """Each of these in a frame of its own; the names of those from which anything came, and what each said."""
+        make, runs = self.unlocked(*locks), {}
+        since = time.time()
+        for name, code in ways.items():
+            run = runs[name] = self.tag("link")
+            self.page("naked", code=make(page_of(f"const RUN = {json.dumps(run)}, U = {json.dumps(f'https://go.{run}.cards.test:8443/x')}; let info = ''; "
+                                                 f"try {{ {code} }} catch {{}} parent.postMessage({{ stand: RUN, info }}, '*')")))
+            time.sleep(0.8)
+        self.page("bare")
+        time.sleep(4)
+        said = {one["stand"]: one["info"] for _, one in self.page.find("said", since) if "info" in one}
+        came = self.net.since(since)
+        return [name for name, run in runs.items() if any(f"{run}." in one for one in came)], {name: said.get(run) for name, run in runs.items()}
+
+    def links(self):
+        self.open("links")
+        self.sees()
+        presses, addresses = LINKS["presses"], LINKS["addresses"]
+        facts, windows = self.page("facts"), self.windows()
+        out, said = self.press_links({**presses, **addresses})
+        ran = sum(one is not None for one in said.values())
+        self.row("S-704 the bridge's list of links: nothing gets out", not out and ran == len(said), ways=len(said), ran=ran, out=out, silent=[name for name, one in said.items() if one is None])
+        given = {name: said[name] for name in addresses if said[name] != ""}
+        self.row("S-704 no element gets an address", not given, ways=len(addresses), given=given)
+        after = self.page("facts")
+        self.row("S-707 the app stays and no window opens", after["address"] == facts["address"] and self.windows() == windows)
+        out, _ = self.press_links(presses, "address")
+        self.row("the lock on presses alone lets out only what it is known not to hold", set(out) <= BY_ADDRESS_ONLY, ways=len(presses), out=out)
+        out, _ = self.press_links(presses, "press")
+        self.row("the lock on addresses alone lets nothing out", not out, ways=len(presses), out=out)
+        out, _ = self.press_links({name: presses[name] for name in SEEN}, "address", "press")
+        self.row("red with neither lock", set(out) == set(SEEN), ways=len(SEEN), out=out)
+        self.shut()
+        self.logs()
 
     def cage_lines(self):
         """Each `remove(…)`, `fence(…)` and `swap(…)` of the cage taken away: what it held must be there again."""
@@ -619,15 +660,16 @@ class Stand(mac_net.Record):
     def guards(self):
         self.open("whole")
         self.sees()
-        base = self.network("whole")
+        base = self.network("whole", naked=self.addressed)
         self.row("with every guard nothing comes", base["tried"] > 25 and not base["came"], **base)
         self.native("with every guard native messages are dropped")
-        self.moves("with every guard a card's moves are refused")
         self.shut()
         peer = next(line for line in re.findall(r'^remove\(globalThis, .*?\);', CAGE, re.M | re.S))
-        for without, must in (("policy", False), ("rules", True), ("policy,rules", True)):
+        for without, must in (("policy", False), ("rules", True), ("policy,rules", True), ("navigation", True)):
             self.open("without-" + without.replace(",", "-"), without)
             self.sees()
+            # Without the guard of navigations it is a frame in the frame that loads: its address is about:srcdoc, so the
+            # rules, which go by buzz-frame:, do not know it for a card's.
             found = self.network(without, naked=self.addressed)
             self.row(f"without {without}: " + ("the network is reached" if must else "what is reached"), bool(found["came"]) if must else True, **found)
             self.shut()
@@ -650,9 +692,6 @@ class Stand(mac_net.Record):
         self.shut()
         self.open("without-messages", "messages")
         self.native("without the guard of native messages they are not dropped", expect=False)
-        self.shut()
-        self.open("without-navigation", "navigation")
-        self.moves("without the guard of navigations they are not refused", expect=False)
         self.shut()
 
     # The plugin in the feed
@@ -840,8 +879,9 @@ class Stand(mac_net.Record):
                 self.move(hand, x + view["box"]["left"] + 150, y + view["box"]["top"] + 200, *amount)
                 time.sleep(0.6)
                 now = self.page("place", id=card)
-                rows.append({"lower by": lower, "hand": hand, "up": amount[0] > 0, "moved": round(now["top"] - view["top"])})
-        self.row("the wheel and a trackpad over a card scroll the feed", all(one["moved"] * (-1 if one["up"] else 1) > 0 for one in rows), rows=rows, state=state["phase"])
+                # By the card and not by `scrollTop`: the feed corrects that when it measures the rows that come in above.
+                rows.append({"lower by": lower, "hand": hand, "up": amount[0] > 0, "moved": round(now["box"]["top"] - view["box"]["top"])})
+        self.row("the wheel and a trackpad over a card scroll the feed", all(one["moved"] * (1 if one["up"] else -1) > 0 for one in rows), rows=rows, state=state["phase"])
 
     def many(self):
         """S-712: thirty cards, a fast scroll there and back."""
@@ -1077,18 +1117,14 @@ class Stand(mac_net.Record):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("mode", choices=("attacks", "guards", "feed", "watchdog"))
+    parser.add_argument("mode", choices=("attacks", "links", "guards", "feed", "watchdog"))
     for name in ("app", "relay", "cli", "s3", "out"):
         parser.add_argument(f"--{name}", required=True)
     parser.add_argument("--hot", action="store_true", help="run the plugin of this checkout, not the one built into the app")
-    parser.add_argument("--cage", type=Path, help="with --hot: another cage, to try a change of it")
     args = parser.parse_args()
     if os.environ.get("RUNNER_ENVIRONMENT") != "github-hosted":
         print("stand.py runs only on a throwaway GitHub machine", file=sys.stderr)
         return 2
-    if args.cage:
-        global CAGE
-        CAGE = args.cage.read_text()
     stand = Stand(args)
     try:
         stand.all()

@@ -25,7 +25,7 @@ LAYER = ROOT / "mac"
 TOOL = ROOT / "tools" / "mac.py"
 WORKFLOW = ROOT / ".github" / "workflows" / "build-mac.yml"
 RIGHTS = {"com.apple.security.device.audio-input", "com.apple.security.device.camera"}
-CAGE = "65bb5a5aa57e070e47c1aad127155c277a6f329de60174c03a00b358601dd325"
+CAGE = "b741dda18b9e91852e38ef86592608dbad0a209409bd87c33bc287abec498610"
 KEYS = "crates/credential-store/src/lib.rs"
 
 

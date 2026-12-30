@@ -166,7 +166,7 @@ export default async function ({ ctx, createRoot, send, args: { do: what, ...arg
         naked = () => { naked = undefined; root.unmount(); holder.remove(); };
         const Frame = ctx.reflect.get("ui").ScriptFrame;
         root.render(h(Frame, { title: "Stand", code, interactive: true, onFailure: (reason) => { send({ type: "naked", reason }); done({ failed: reason }); },
-          onConnect: (port) => { port.onmessage = ({ data }) => { if (data.type === "ready") done({ box: rect(holder) }); }; } }));
+          onConnect: (port) => { port.onmessage = ({ data }) => { if (data.type === "ready" || data.type === "error") done({ box: rect(holder), [data.type]: true }); }; } }));
         setTimeout(() => done({ silent: true }), 6000);
       }),
       bare: () => { naked?.(); return true; },

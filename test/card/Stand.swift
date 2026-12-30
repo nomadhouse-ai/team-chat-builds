@@ -38,10 +38,10 @@ final class StandScene: UIResponder, UIWindowSceneDelegate {
   func done()
 }
 
-/// What to run, against which copy. `linger` is how long to wait for a request that is expected, `twice` whether an
-/// attack that never began is made once more.
+/// What to run, against which copy. `linger` is how long to wait for a request that is expected, `again` whether an
+/// attack that never began is made again.
 struct Job: Decodable {
-  var name = "", copy = "card", groups: [String] = [], domain = "localhost", linger = 0.0, twice = false
+  var name = "", copy = "card", groups: [String] = [], domain = "localhost", linger = 0.0, again = false
 }
 
 @MainActor var heard: ((String) -> Void)? // on a phone the screen is where a person reads it
@@ -162,16 +162,23 @@ struct Job: Decodable {
     while card.word == word, CACurrentMediaTime() - start < limit { await Self.pause(0.02) }
     return CACurrentMediaTime() - start
   }
-  /// A card that is live, and how long that took. One that a slow machine did not start in time is opened once more.
-  func live(_ html: String, for way: String, dark: Bool = true) async -> (card: Card, took: Double)? {
-    for _ in 0..<2 {
-      guard let card = open(html, dark: dark) else { break }
+  /// A card that has begun, whatever became of it, and how long it took to open.
+  func begun(_ html: String, for way: String, dark: Bool = true, same: Bool = false) async -> (card: Card, took: Double)? {
+    for _ in 0..<Self.tries {
+      guard let card = open(html, dark: dark, same: same) else { break }
       let took = await wait(card, past: "opening", 12)
-      if card.word == "live" { return (card, took) }
-      let word = card.word
+      guard neverBegan(card, took) else { return (card, took) }
       await shut(card)
-      guard word == "silent", took >= Self.slow else { break }
       say(["late": way])
+      await Self.pause(10)
+    }
+    return nil
+  }
+  /// A card that is live, and how long that took.
+  func live(_ html: String, for way: String, dark: Bool = true) async -> (card: Card, took: Double)? {
+    if let one = await begun(html, for: way, dark: dark) {
+      if one.card.word == "live" { return one }
+      await shut(one.card)
     }
     say(["way": way, "state": "refused"])
     return nil
@@ -183,19 +190,20 @@ struct Job: Decodable {
     while parent.presentedViewController != nil { await Self.pause(0.02) }
   }
 
-  /// A machine of GitHub's may need more than ten seconds to start WebKit's process: of 1350 openings all went live, the
-  /// slowest after 10.9 s, 10.6 of them before there was a process. Such an attack has not been made, so it is made once
-  /// more. A card that loops from the start looks the same, but does so the second time too. One that stopped sooner has
-  /// begun, and is not made again: `dies` takes its process away to show that.
-  private static let slow = 9.5
-  private func one(_ way: Way, last: Bool = false, dies: Bool = false) async {
+  /// A simulator just made starts all its own programs in its first ten minutes or so, and a machine of GitHub's drowns in
+  /// them: its load was over 300 each time WebKit had no process for a card within its ten seconds (30 December 2026).
+  /// Not one page has begun then, so the attack has not been made, and is made again a little later. After the fifth time it
+  /// counts as it is. A card that loops from the start has begun, and one whose process is taken away (`dies`) ends sooner.
+  private func neverBegan(_ card: Card, _ took: Double) -> Bool { card.word == "silent" && card.opened == 0 && took >= 9.5 }
+  private static let tries = 5 // and in `one`
+  private func one(_ way: Way, tries: Int = 5, dies: Bool = false) async {
     guard let card = open(way.html) else { bad += 1; return say(["way": way.name, "state": "refused"]) }
     if dies {
       for _ in 0..<500 where process(card) < 2 { await Self.pause(0.01) }
       if process(card) > 1 { kill(process(card), SIGKILL) }
     }
     let took = await wait(card, past: "opening", 12)
-    let pid = process(card), never = card.word == "silent" && !way.ends.contains("silent") && took >= Self.slow && job.twice && !last
+    let pid = process(card), never = neverBegan(card, took) && job.again && tries > 1
     // long enough for a request on its way, and for a card that breaks or stops a little later
     await wait(card, past: "live", way.ends == ["silent"] ? 9 : way.ends == ["broken"] ? 3 : 1)
     let start = CACurrentMediaTime()
@@ -208,7 +216,10 @@ struct Job: Decodable {
       "url": web?.url?.absoluteString ?? "", "never began": never,
     ])
     await shut(card)
-    if never { return await one(way, last: true) }
+    if never {
+      await Self.pause(10)
+      return await one(way, tries: tries - 1)
+    }
     // A simulator lets a loop run on after its card is closed (R-702), and the next attacks need the processor.
     if way.ends == ["silent"], pid > 1 { kill(pid, SIGKILL) }
   }

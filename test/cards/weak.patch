@@ -1,0 +1,83 @@
+diff --git a/src-tauri/src/script_frame.rs b/src-tauri/src/script_frame.rs
+index 0c1ee2f..a5772bc 100644
+--- a/src-tauri/src/script_frame.rs
++++ b/src-tauri/src/script_frame.rs
+@@ -22,6 +22,25 @@ pub(crate) const PAGE_URL: &str = "buzz-frame://localhost/script";
+ const PAGE: &str = include_str!("../script-frame.html");
+ const POLICY: &str = include_str!("../script-frame.csp");
+ 
++/// Only in the app of our stand of attacks: whether this start goes without one of the guards.
++fn without(guard: &str) -> bool {
++    std::env::var("CARDS_WITHOUT").is_ok_and(|names| names.split(',').any(|name| name == guard))
++}
++
++fn page() -> String {
++    let mut page = PAGE.to_owned();
++    for (guard, held, left) in [
++        ("peer", "\"RTCPeerConnection\", \"webkitRTCPeerConnection\"", ""),
++        ("history", "if (object && !remove(object, moves)) return;", ";"),
++    ] {
++        if without(guard) {
++            assert!(page.contains(held), "the page changed: {guard}");
++            page = page.replace(held, left);
++        }
++    }
++    page
++}
++
+ type Answer = Box<dyn FnOnce(bool) + Send>;
+ 
+ static GATE: Gate = Gate(Mutex::new(Guards {
+@@ -80,7 +99,11 @@ impl Gate {
+ /// The page's own script by hash, and code that script compiles. Everything
+ /// that loads, connects, nests or submits is refused.
+ fn policy() -> String {
+-    let script = PAGE
++    if without("policy") {
++        return "default-src * data: blob: 'unsafe-inline' 'unsafe-eval'".into();
++    }
++    let page = page();
++    let script = page
+         .split_once("<script>")
+         .and_then(|(_, rest)| rest.split_once("</script>"))
+         .map(|(script, _)| script)
+@@ -108,7 +131,7 @@ fn respond(label: &str, url: &str, guarded: bool) -> Response<Cow<'static, [u8]>
+         .header("X-Content-Type-Options", "nosniff")
+         .header("Referrer-Policy", "no-referrer")
+         .header("X-DNS-Prefetch-Control", "off")
+-        .body(Cow::Borrowed(PAGE.as_bytes()))
++        .body(Cow::Owned(page().into_bytes()))
+         .expect("static response")
+ }
+ 
+@@ -174,6 +197,9 @@ pub(crate) fn navigation(
+     source: Option<Document<'_>>,
+     target: Option<Document<'_>>,
+ ) -> Option<bool> {
++    if without("navigation") && !url.is_some_and(is_script_frame_url) {
++        return None;
++    }
+     let touches = |document: Option<Document<'_>>| document.is_some_and(Document::is_script_frame);
+     let unknown = source.is_some_and(|source| !source.main && source.url.is_none());
+     if unknown || touches(source) || touches(target) {
+@@ -268,7 +294,9 @@ pub(crate) mod macos {
+                 // SAFETY: WebKit passes the compiled rules or an error.
+                 match unsafe { (rules.as_ref(), error.as_ref()) } {
+                     (Some(rules), _) => {
+-                        unsafe { controller.addContentRuleList(rules) };
++                        if !super::without("rules") {
++                            unsafe { controller.addContentRuleList(rules) };
++                        }
+                         done(Ok(()));
+                     }
+                     (None, error) => done(Err(format!(
+@@ -297,7 +325,8 @@ pub(crate) mod macos {
+         // SAFETY: WebKit passes a `WKScriptMessage`, whose `frameInfo` is a
+         // `WKFrameInfo`.
+         let frame: Option<Retained<WKFrameInfo>> = unsafe { msg_send![message, frameInfo] };
+-        if !frame.is_some_and(|frame| unsafe { frame.isMainFrame() }) {
++        if !super::without("messages") && !frame.is_some_and(|frame| unsafe { frame.isMainFrame() })
++        {
+             eprintln!("Refused a native message from a subframe");
+             return;
+         }

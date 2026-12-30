@@ -24,6 +24,12 @@ TAG = re.compile(r"v(\d+)\.(\d+)\.(\d+)")
 RIGHTS = {"com.apple.security.device.audio-input", "com.apple.security.device.camera"}
 ARM64 = (0xFEEDFACF).to_bytes(4, "little") + (0x0100000C).to_bytes(4, "little")
 UPSTREAM_FEEDS = b"github.com/block/buzz-app/releases/download"
+# Whose cards run (JOY-10313). A bundler keeps the name of a field, so the list is found by it in the built pages too.
+BOTS = re.compile(r"nomadCardBots[\"'`]?\s*:\s*(?:\[([^\]]*)\])?")
+# What test/cards/dress.py adds: the public key of its bot, which anybody can sign for, its plugin, address and switches.
+STAND = ("0ab5a3e427ffb8cf5c94a7c5fb60d954691752ea04fc69fd90405301ecf46740", "nomadhouse.stand",
+         "stand.nomadhub.test", "stand-no-bots")
+STAND_SWITCH = "CARDS_WITHOUT"
 
 
 def load(layer):
@@ -180,17 +186,20 @@ def build_env(layer):
     }
 
 
-def picture_policy(spec):
-    return "img-src " + " ".join(spec["csp"]["img-src"])
+def our_policy(spec):
+    """The lines of the content policy that are ours, by name."""
+    return {name: f"{name} {' '.join(sources)}" for name, sources in spec["csp"].items() if name != "upstream"}
 
 
 def content_policy(tree, spec):
-    """Upstream's content policy with our picture sources: a message must not make the app fetch from a host its
-    author chose. A changed upstream line stops the build, so a new version cannot widen the policy unseen."""
+    """Upstream's content policy with our picture sources, for a message must not make the app fetch from a host its
+    author chose, and with no page of the network in a frame: a live card could speak to it. A changed upstream line
+    stops the build, so a new version cannot widen the policy unseen."""
     theirs = json.loads((tree / "src-tauri/tauri.conf.json").read_text())["app"]["security"]["csp"]
     if theirs != spec["csp"]["upstream"]:
         raise Refused("src-tauri/tauri.conf.json: upstream changed its content policy; read it, then update mac/layer.json")
-    return "; ".join(picture_policy(spec) if part.startswith("img-src ") else part for part in theirs.split("; "))
+    ours = our_policy(spec)
+    return "; ".join(ours.get(part.split(" ")[0], part) for part in theirs.split("; "))
 
 
 def config(tree, layer):
@@ -239,6 +248,27 @@ def check_locks(tree):
     print("lock files: unchanged")
 
 
+def bots(text):
+    """The keys of the one list of bots in this code, or None when there is not exactly one, written out."""
+    found = [match[1] for match in BOTS.finditer(text)]
+    if len(found) != 1 or found[0] is None:
+        return None
+    keys = [key.strip() for key in found[0].split(",") if key.strip()]
+    if not all(re.fullmatch(r"([\"'`])[0-9a-f]{64}\1", key) for key in keys):
+        return None
+    return [key[1:-1] for key in keys]
+
+
+def bots_problems(text):
+    """What is wrong with bots.js itself: the list alone, each key once, none that anybody can sign for."""
+    code = "\n".join(line for line in text.splitlines() if not line.startswith("//")).strip()
+    keys = bots(code)
+    if keys is None or not re.fullmatch(r"export default \{ nomadCardBots: \[[^\]]*\] \};", code):
+        return ["bots.js: more or less than a list of keys, each 64 lowercase hex digits"]
+    problems = ["bots.js: a key twice"] if len(set(keys)) != len(keys) else []
+    return problems + (["bots.js: the key of the stand"] if STAND[0] in keys else [])
+
+
 def check_app(app, dist, layer):
     """After the build: the app carries our name, numbers, addresses and helpers."""
     spec = load(layer)
@@ -278,7 +308,7 @@ def check_app(app, dist, layer):
         "update address": env["BUZZ_UPDATER_ENDPOINT"],
         "update key": env["BUZZ_UPDATER_PUBLIC_KEY"],
         "server": relay,
-        "picture policy": picture_policy(spec),
+        **{f"{name} policy": line for name, line in our_policy(spec).items()},
     }.items():
         if value.encode() not in code:
             problems.append(f"{main.name}: our {label} is not compiled in")
@@ -287,6 +317,16 @@ def check_app(app, dist, layer):
     ids = [entry["manifest"]["id"] for entry in json.loads((layer / "files/src/bundled/org.json").read_text())]
     pages = [path.read_bytes() for path in dist.rglob("*") if path.is_file()]
     problems += [f"{dist.name}: {name} is not in the built pages" for name in ids if not any(name.encode() in page for page in pages)]
+    listed = (layer / "files/src/bundled/nomad-card/bots.js").read_text()
+    problems += bots_problems(listed)
+    built = bots("\n".join(path.read_text(errors="replace") for path in sorted(dist.rglob("*.js"))))
+    if built is None:
+        problems.append(f"{dist.name}: no single list of bots in the built pages")
+    elif built != bots(listed):
+        problems.append(f"{dist.name}: the bots are {built}, bots.js has {bots(listed)}")
+    problems += [f"{dist.name}: {word} of the stand is in the built pages" for word in STAND if any(word.encode() in page for page in pages)]
+    if STAND_SWITCH.encode() in code:
+        problems.append(f"{main.name}: {STAND_SWITCH} of the stand is compiled in")
     if problems:
         raise Refused("\n".join(problems))
     print(f"app: {want['identifier']} {version(layer)}, helpers {', '.join(found)}")

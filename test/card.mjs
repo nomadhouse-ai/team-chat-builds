@@ -1,0 +1,245 @@
+// Tests of the live card plugin that need no app: whom it believes, how it unpacks, what the watchdog writes.
+// The rest runs in the real app on a throwaway machine: test/cards/stand.py. Started by test/mac.test.
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { test } from "node:test";
+import vm from "node:vm";
+import { gzipSync } from "node:zlib";
+
+const source = readFileSync(new URL("../mac/files/src/bundled/nomad-card/plugin.js", import.meta.url), "utf8");
+const BOT = "a".repeat(64), OTHER = "b".repeat(64);
+/** The plugin with these bots. The app's bundler reads its imports; here they stand for an empty cage, the list, and the
+ * app's function that takes a time off the text of a reply to a video. */
+const plugin = (bots) => {
+  const lines = { cage: '""', bots: JSON.stringify({ nomadCardBots: bots }),
+    "{ parseMediaTimeReply }": "{ parseMediaTimeReply: (text) => text.startsWith('[01:23] ') ? { content: text.slice(8) } : undefined }" };
+  const alone = source.replace(/^import (.+) from .*$/gm, (_, name) => `const ${name} = ${lines[name]};`);
+  return import(`data:text/javascript;base64,${Buffer.from(alone).toString("base64")}`);
+};
+const { readCard, unpack, WATCH, apply, textOf } = await plugin([]);
+const sum = (bytes) => createHash("sha256").update(bytes).digest("hex");
+const payload = (html = "<p>Sample</p>", more) => ({
+  title: "Sample", html: gzipSync(html).toString("base64"), size: Buffer.byteLength(html), sha256: sum(html),
+  picture: "c".repeat(64), heights: { 360: 400, 720: 300 }, ...more,
+});
+const message = (card = payload(), more, tag) => ({
+  authorId: BOT, messageData: JSON.stringify({ schema: "nomadhouse.card", version: "1", payload: card, ...tag }), ...more,
+});
+const read = (one) => readCard(one, [BOT]);
+
+test("a card of our bot, and nobody else's (S-701, S-715)", () => {
+  assert.deepEqual(read(message()), payload());
+  assert.ok(read(message(undefined, { authorId: OTHER, signerId: BOT })));
+  const none = {
+    "an empty list": () => readCard(message(), []),
+    "another key": () => read(message(undefined, { authorId: OTHER, isAgent: true, role: "bot" })),
+    "our bot's name over another's signature": () => read(message(undefined, { signerId: OTHER })),
+    "a forwarded message": () => read(message(undefined, { forward: { authorId: BOT } })),
+    "no tag: the app gives none after another key's edit": () => read({ authorId: BOT }),
+  };
+  for (const [name, ask] of Object.entries(none)) assert.equal(ask(), undefined, name);
+});
+
+test("only the form of the contract, to a field (S-701, S-709)", () => {
+  for (const [name, card, tag] of [
+    ["another version", undefined, { version: "2" }], ["the version as a number", undefined, { version: 1 }],
+    ["another schema", undefined, { schema: "x" }], ["a field beside the payload", undefined, { more: 1 }],
+    ["no payload", undefined, { payload: null }], ["a list", undefined, { payload: [] }],
+    ["a field more", payload(undefined, { open: true })], ["a field less", payload(undefined, { title: undefined })],
+    ["a height as text", payload(undefined, { heights: { 360: "400", 720: 300 } })],
+    ["a height too low", payload(undefined, { heights: { 360: 119, 720: 300 } })],
+    ["a height too high", payload(undefined, { heights: { 360: 400, 720: 2001 } })],
+    ["a height in parts", payload(undefined, { heights: { 360: 400.5, 720: 300 } })],
+    ["a third height", payload(undefined, { heights: { 360: 400, 720: 300, 900: 300 } })],
+    ["a sum in capitals", payload(undefined, { sha256: "A".repeat(64) })],
+    ["a picture by address", payload(undefined, { picture: "https://example.com/a.png" })],
+    ["a size over the limit", payload(undefined, { size: 128 * 1024 + 1 })],
+    ["no size", payload(undefined, { size: 0 })], ["a title of 81 letters", payload(undefined, { title: "t".repeat(81) })],
+  ]) assert.equal(read(message(card, {}, tag)), undefined, name);
+  assert.equal(read({ authorId: BOT, messageData: "{" }), undefined, "not JSON");
+  assert.ok(read(message(payload(undefined, { title: "🍋".repeat(80) }))), "a title of 80 letters, as the bridge counts them");
+  assert.ok(read(message(payload(undefined, { html: "t".repeat(31_000) }))), "a tag near its limit");
+  assert.equal(read(message(payload(undefined, { html: "t".repeat(32_768) }))), undefined, "a tag over 32 KB");
+  assert.equal(read(message(payload(undefined, { html: "ж".repeat(17_000) }))), undefined, "over 32 KB in bytes only");
+  const long = "x".repeat(1 << 20), parse = JSON.parse;
+  JSON.parse = () => assert.fail("a tag of 1 MB was read");
+  try {
+    assert.equal(read({ authorId: BOT, messageData: long }), undefined);
+  } finally {
+    JSON.parse = parse;
+  }
+});
+
+test("the HTML comes out whole, or not at all (S-701, S-702)", async () => {
+  const html = "<p>Число ≤ 5</p>\n".repeat(7000).slice(0, 60_000);
+  assert.equal(await unpack(payload(html)), html);
+  const good = payload(), packed = Buffer.from(good.html, "base64");
+  for (const [name, card] of Object.entries({
+    "another sum": { ...good, sha256: sum("x") }, "said shorter": { ...good, size: good.size - 1 },
+    "said longer": { ...good, size: good.size + 1 }, "cut": { ...good, html: packed.subarray(0, -9).toString("base64") },
+    "not base64": { ...good, html: "<p>" }, "not gzip": { ...good, html: Buffer.from("plain").toString("base64") },
+    "a tail": { ...good, html: Buffer.concat([packed, packed]).toString("base64") },
+    "not UTF-8": payload(Buffer.from([0xff, 0xfe, 0xfd])),
+  })) await assert.rejects(unpack(card), undefined, name);
+});
+
+test("a bomb is dropped long before it is unpacked (S-702)", async () => {
+  // 24 KB of the tag that hold 17 MB: gzip gives a thousandfold at most.
+  const bomb = gzipSync(Buffer.alloc(17 << 20)).toString("base64");
+  assert.ok(bomb.length < 24 * 1024);
+  let out = 0;
+  const Real = globalThis.DecompressionStream;
+  globalThis.DecompressionStream = class {
+    constructor(kind) {
+      const { readable, writable } = new Real(kind);
+      this.writable = writable;
+      this.readable = readable.pipeThrough(new TransformStream({ transform(piece, to) { out += piece.length; to.enqueue(piece); } }));
+    }
+  };
+  try {
+    await assert.rejects(unpack({ html: bomb, size: 128 * 1024, sha256: sum("") }), /card size/);
+    await new Promise((done) => setTimeout(done, 50));
+  } finally {
+    globalThis.DecompressionStream = Real;
+  }
+  assert.ok(out < 1 << 20, `${out} bytes came out`);
+});
+
+/** The watchdog's Worker with a file of our own and ticks by hand. */
+async function watchdog({ old = "", refuse } = {}) {
+  const said = [], disk = { text: old, writes: 0 };
+  let tick;
+  const box = vm.createContext({
+    TextEncoder, setInterval: (run) => void (tick = run), postMessage: (message) => said.push(message),
+    navigator: { storage: { async getDirectory() {
+      if (refuse === "folder") throw new TypeError("no");
+      return { getFileHandle: async () => ({
+        getFile: async () => ({ text: async () => disk.text }),
+        async createSyncAccessHandle() {
+          if (refuse === "file") throw new TypeError("held by another");
+          return { flush() {}, write(bytes, { at }) { assert.equal(at, 0); disk.text = new TextDecoder().decode(bytes); disk.writes++; } };
+        },
+      }) };
+    } } },
+  });
+  vm.runInContext(WATCH, box);
+  await new Promise((done) => setTimeout(done, 5));
+  return { said, disk, listed: () => disk.text.match(/[0-9a-f]{64}/g) ?? [], live: (...live) => box.onmessage({ data: { live, hidden: false } }),
+    out: (...live) => box.onmessage({ data: { live, hidden: true } }),
+    ticks: (count) => { for (let i = 0; i < count; i++) tick(); } };
+}
+
+test("the watchdog writes the live cards after ten ticks of silence, once (S-710)", async () => {
+  const [one, two, before] = ["1", "2", "3"].map((digit) => digit.repeat(64));
+  const dog = await watchdog({ old: before });
+  assert.deepEqual(JSON.parse(JSON.stringify(dog.said)), [{ gone: [before] }]);
+  assert.equal(dog.disk.text.length, 65536, "the room is taken before it is needed");
+  dog.live(one, two);
+  dog.ticks(9);
+  dog.live(one, two);
+  dog.ticks(9);
+  assert.deepEqual(dog.listed(), [before], "a page busy for a while is not stuck");
+  const writes = dog.disk.writes;
+  dog.ticks(100);
+  assert.deepEqual(dog.listed(), [before, one, two]);
+  assert.equal(dog.disk.writes, writes + 1);
+  assert.equal(dog.disk.text.length, 65536);
+});
+
+test("a loop that lets the page breathe is written within 30 seconds, a slow page is not (S-710)", async () => {
+  const one = "1".repeat(64), two = "2".repeat(64);
+  // 4.4 seconds of work and a word: eight silent ticks, then one with a word.
+  const loop = async (say) => {
+    const dog = await watchdog();
+    let ticks = 0;
+    for (; ticks < 120 && !dog.listed().length; ticks += 9) { dog[say](one); dog.ticks(9); }
+    return { ticks, listed: dog.listed(), dog };
+  };
+  const { ticks, listed, dog } = await loop("live");
+  assert.deepEqual(listed, [one]);
+  assert.ok(ticks <= 60, `after ${ticks} ticks`);
+  dog.live(two);
+  dog.ticks(9);
+  assert.deepEqual(dog.listed(), [one], "a card that came after it begins from nothing");
+  assert.deepEqual((await loop("out")).listed, [], "in a window out of sight only silence counts");
+  const slow = await watchdog();
+  for (let i = 0; i < 200; i++) { slow.live(one); slow.ticks(2); }
+  assert.deepEqual(slow.listed(), [], "a word every second");
+  slow.live();
+  for (let i = 0; i < 20; i++) { slow.live(); slow.ticks(9); }
+  slow.live(one);
+  slow.ticks(1);
+  assert.deepEqual(slow.listed(), [], "what the page did before the card is not the card's");
+});
+
+test("no live card, nothing to write; a long list keeps the latest (S-710)", async () => {
+  const sums = Array.from({ length: 1000 }, (_, i) => i.toString(16).padStart(64, "0"));
+  const dog = await watchdog({ old: sums.join(" ") });
+  dog.live();
+  dog.ticks(50);
+  assert.equal(dog.disk.writes, 1);
+  dog.live("f".repeat(64));
+  dog.ticks(10);
+  assert.deepEqual(dog.listed(), [...sums.slice(1), "f".repeat(64)]);
+  assert.equal(dog.disk.text.length, 65536);
+});
+
+test("without its file the watchdog says so, and why (S-710)", async () => {
+  for (const refuse of ["folder", "file"])
+    assert.deepEqual(JSON.parse(JSON.stringify((await watchdog({ refuse })).said)), [{ why: "its file: TypeError" }]);
+});
+
+test("with an empty list the plugin does nothing at all (S-715)", async () => {
+  assert.equal(await apply(new Proxy({}, { get: (_, name) => assert.fail(`asked for ${String(name)}`) })), undefined);
+});
+
+/** What the plugin gives the app to draw messages with; the watchdog answers at once. */
+async function registered() {
+  const { Worker, URL: { createObjectURL } } = globalThis;
+  Object.assign(globalThis, { window: new EventTarget(), document: { hidden: false } });
+  Object.defineProperty(globalThis, "sessionStorage", { configurable: true, value: { getItem: () => null, setItem() {} } });
+  globalThis.Worker = class { postMessage() {} terminate() {} set onmessage(run) { setTimeout(run, 0, { data: { gone: [] } }); } };
+  URL.createObjectURL = () => "blob:x";
+  let made, stop;
+  try {
+    await (await plugin([BOT])).apply({
+      react: { createElement: (type, props) => ({ type, props }) }, reflect: { get: () => ({ ScriptFrame() {} }) },
+      conversation: { ui: {}, registerMessage: (one) => void (made = one) }, effect: (run) => void (stop = run()),
+    });
+  } finally {
+    Object.assign(globalThis, { Worker });
+    URL.createObjectURL = createObjectURL;
+    const { revokeObjectURL } = URL;
+    URL.revokeObjectURL = () => {};
+    stop?.();
+    URL.revokeObjectURL = revokeObjectURL;
+    for (const name of ["window", "document", "sessionStorage"]) delete globalThis[name];
+  }
+  return made;
+}
+
+test("other HTML in the same message is another card, another text is not", async () => {
+  const { component } = await registered();
+  const drawn = (html, content) => component({ message: message(payload(html), { content }) });
+  const [january, february, marked] = [drawn("<p>January</p>", "January"), drawn("<p>February</p>", "February"), drawn("<p>January</p>", "✔ January")];
+  assert.notEqual(january.props.key, february.props.key);
+  assert.deepEqual([marked.type, marked.props.key], [january.type, january.props.key]);
+});
+
+test("only the card's own picture is left out beside it", async () => {
+  const { ownsAttachment } = await registered();
+  const own = payload().picture, other = "d".repeat(64), one = message();
+  const owns = (url, kind = "image") => ownsAttachment(one, { kind, url });
+  assert.equal(owns(`https://media.example/media/${own}.png`), true);
+  assert.equal(owns(`https://media.example/media/${own}`), true);
+  for (const url of [`${other}.png`, `${other}.png?of=${own}`, `${other}.png#${own}`, `${own}/${other}.png`, `${own}${other}.png`])
+    assert.equal(owns(`https://media.example/media/${url}`), false, url);
+  assert.equal(owns(`https://media.example/media/${own}.png`, "video"), false);
+});
+
+test("a time the app has drawn above the text is not in it again", () => {
+  const { content, messageData, authorId } = textOf(message(undefined, { content: "[01:23] The outcome" }));
+  assert.deepEqual([content, messageData, authorId], ["The outcome", undefined, BOT]);
+  assert.equal(textOf(message(undefined, { content: "The outcome" })).content, "The outcome");
+});

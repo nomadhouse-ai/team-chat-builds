@@ -25,7 +25,12 @@ LAYER = ROOT / "mac"
 TOOL = ROOT / "tools" / "mac.py"
 WORKFLOW = ROOT / ".github" / "workflows" / "build-mac.yml"
 RIGHTS = {"com.apple.security.device.audio-input", "com.apple.security.device.camera"}
+CAGE = "b741dda18b9e91852e38ef86592608dbad0a209409bd87c33bc287abec498610"
 KEYS = "crates/credential-store/src/lib.rs"
+# Whose cards run (JOY-10313): public keys, without names. A key comes or goes by a decision, and then here as well.
+BOTS = []
+sys.dont_write_bytecode = True
+sys.path[:0] = [str(ROOT / "tools"), str(ROOT / "test/cards")]
 
 
 def layer_list():
@@ -47,6 +52,11 @@ def run(*args):
 def write(path, data):
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(data if isinstance(data, bytes) else data.encode())
+
+
+def listing(keys):
+    """bots.js with these keys."""
+    return "// Whose cards run.\nexport default { nomadCardBots: [" + ", ".join(f'"{key}"' for key in keys) + "] };\n"
 
 
 def snapshot(where):
@@ -313,7 +323,7 @@ class Affected(unittest.TestCase):
         self.assertEqual((ask("mac", "pull_request"), ask("phone", "pull_request")), ("true", "true"))
 
     def test_every_heavy_step_waits_for_the_answer(self):
-        for workflow, jobs in (("build-mac.yml", ["mac-tests", "mac-build", "mac-run"]), ("build-ios.yml", ["build"])):
+        for workflow, jobs in (("build-mac.yml", ["mac-tests", "mac-build", "mac-run", "mac-cards-build", "mac-cards"]), ("build-ios.yml", ["build"])):
             text = (ROOT / ".github/workflows" / workflow).read_text()
             for job in jobs:
                 block = re.split(r"(?m)^  (?=[a-z-]+:$|# )", text.split(f"\n  {job}:\n")[1])[0]
@@ -397,8 +407,11 @@ class Settings(Temp):
         for source in ours["img-src"].split():
             self.assertNotIn("*", source)
             self.assertNotIn(source, ("https:", "http:"))
-        self.assertEqual({k: v for k, v in ours.items() if k != "img-src"},
-                         {k: v for k, v in theirs.items() if k != "img-src"})
+        # No page of the network in a frame: a live card can speak to every frame of the window (S-704).
+        self.assertEqual(ours["frame-src"], "'self' buzz-frame://localhost/script")
+        self.assertEqual(theirs["frame-src"], "'self' https://block.github.io/buzz/embed/ buzz-frame://localhost/script")
+        self.assertEqual({k: v for k, v in ours.items() if k not in ("img-src", "frame-src")},
+                         {k: v for k, v in theirs.items() if k not in ("img-src", "frame-src")})
 
     def test_the_page_draws_pictures_from_the_hosts_the_policy_allows_and_no_other(self):
         code = (LAYER / "files/src/features/messages/outside-media.tsx").read_text()
@@ -476,12 +489,65 @@ class Entitlements(Temp):
 
 
 class Plugin(unittest.TestCase):
-    def test_only_the_dashboard_is_bundled(self):
+    def test_only_the_dashboard_and_the_cards_are_bundled(self):
         listed = json.loads((LAYER / "files/src/bundled/org.json").read_text())
-        self.assertEqual([entry["manifest"]["id"] for entry in listed], ["nomadhouse.dashboard"])
+        self.assertEqual([entry["manifest"]["id"] for entry in listed], ["nomadhouse.dashboard", "nomadhouse.card"])
         code = (LAYER / "files/src/bundled/org.ts").read_text()
         self.assertIn('"nomadhouse.dashboard": nomadDashboard', code)
+        self.assertIn('"nomadhouse.card": nomadCard', code)
         self.assertNotIn("bestie", code.lower())
+
+    CARD = LAYER / "files/src/bundled/nomad-card"
+
+    def test_the_cage_is_the_bridges_own_file(self):
+        """Written once, for the bridge, the Mac and the phone: a change here is a mistake (JOY-10313)."""
+        self.assertEqual(hashlib.sha256((self.CARD / "card-frame.js").read_bytes()).hexdigest(), CAGE)
+
+    def test_the_bots_are_the_agreed_ones(self):
+        import mac
+        text = (self.CARD / "bots.js").read_text()
+        self.assertEqual(mac.bots_problems(text), [])
+        self.assertEqual(mac.bots(text), BOTS)
+
+    def test_a_list_of_bots_in_any_other_form_is_refused(self):
+        import mac
+        import mac_net
+        from dress import SECRET
+        self.assertEqual(mac.STAND[0], mac_net.public_key(SECRET))
+        one, two = "ab" * 32, "cd" * 32
+        for keys, fine in (([], True), ([one], True), ([one, two], True), ([one, one], False), ([one[1:]], False),
+                           ([one.upper()], False), ([one, "a name"], False), ([mac.STAND[0]], False), ([two, mac.STAND[0]], False)):
+            self.assertEqual(not mac.bots_problems(listing(keys)), fine, keys)
+        for text in ("", "export default { nomadCardBots: x };", listing([one]) + listing([two]), listing([one]) + "more();\n",
+                     f'export default {{ nomadCardBots: on ? [] : ["{one}"] }};'):
+            self.assertTrue(mac.bots_problems(text), text)
+
+    def test_the_stand_puts_its_own_bot_in_place_of_any_list(self):
+        import dress
+        import mac
+        module, made = Path(tempfile.mkdtemp()) / "bots.js", set()
+        self.addCleanup(shutil.rmtree, module.parent)
+        for keys in ([], ["ab" * 32], ["ab" * 32, "cd" * 32]):
+            module.write_text(listing(keys))
+            dress.believe(module)
+            made.add(module.read_text())
+        self.assertEqual(len(made), 1)
+        self.assertEqual(re.findall(r"[0-9a-f]{64}", made.pop()), [mac.STAND[0]])
+        module.unlink()
+        self.assertRaises(mac.Refused, dress.believe, module)
+
+    def test_the_stand_stays_out_of_every_build_for_people(self):
+        """Its bot, its hook into the page and its switches are put on by test/cards/dress.py, in one job, whose app is not signed."""
+        text = "".join(path.read_text(errors="replace") for path in LAYER.rglob("*") if path.is_file())
+        for word in ("stand-no-bots", "nomadhouse.stand", "stand.nomadhub.test", "CARDS_WITHOUT", "nomad-stand"):
+            self.assertNotIn(word, text)
+        jobs = re.split(r"(?m)^  (?=mac-[a-z-]+:$)", WORKFLOW.read_text())
+        self.assertEqual([job.split(":")[0] for job in jobs if "dress.py" in job], ["mac-cards-build"])
+        self.assertNotIn("stand", next(job for job in jobs if job.startswith("mac-attest:")))
+
+    def test_the_card_plugin(self):
+        done = subprocess.run(["node", "--test", str(ROOT / "test/card.mjs")], capture_output=True, text=True)
+        self.assertEqual(done.returncode, 0, done.stdout[-6000:] + done.stderr[-2000:])
 
 
 class Locks(Temp):
@@ -526,7 +592,7 @@ class App(Temp):
         env = dict(line.split("=", 1) for line in run("env").stdout.splitlines())
         if strings is None:
             strings = [env["BUZZ_UPDATER_ENDPOINT"], env["BUZZ_UPDATER_PUBLIC_KEY"], "team.nomadhouse.ai",
-                       self.pictures()]
+                       *self.policies()]
         info = {
             "CFBundleIdentifier": identifier, "CFBundleName": name, "CFBundleExecutable": "Buzz",
             "CFBundleShortVersionString": version, "CFBundleVersion": version,
@@ -536,14 +602,45 @@ class App(Temp):
         write(app / "Contents/MacOS/Buzz", macho(*strings, arm64=arm64))
         for tool in tools:
             write(app / "Contents/Resources/bin" / tool, macho(arm64=arm64))
-        write(self.tmp / "dist/assets/index.js", pages or '"nomadhouse.dashboard"')
+        write(self.tmp / "dist/assets/index.js", pages or self.pages(BOTS))
         return app
 
-    def pictures(self):
-        return "img-src " + " ".join(layer_list()["csp"]["img-src"])
+    def policies(self):
+        return [f"{name} " + " ".join(layer_list()["csp"][name]) for name in ("img-src", "frame-src")]
 
-    def check(self, app):
-        return run("check-app", app, self.tmp / "dist")
+    def pages(self, keys):
+        """As a bundler leaves them: names of its own, quotes of its own, the name of the field as it was."""
+        return "`nomadhouse.dashboard`;`nomadhouse.card`;var x={nomadCardBots:[" + ",".join(f"`{key}`" for key in keys) + "]};x.nomadCardBots.length"
+
+    def check(self, app, *more):
+        return run("check-app", app, self.tmp / "dist", *more)
+
+    def test_the_built_pages_have_the_listed_bots_and_no_other(self):
+        layer, one, two = self.tmp / "layer", "ab" * 32, "cd" * 32
+        shutil.copytree(LAYER, layer)
+        for listed, built, fine in (([], [], True), ([one], [one], True), ([one, two], [one, two], True),
+                                    ([], [one], False), ([one], [], False), ([one], [two], False), ([one], [one, two], False)):
+            write(layer / "files/src/bundled/nomad-card/bots.js", listing(listed))
+            result = self.check(self.make(pages=self.pages(built)), "--layer", layer)
+            self.assertEqual(result.returncode == 0, fine, (listed, built, result.stderr))
+            if not fine:
+                self.assertIn("the bots are", result.stderr)
+
+    def test_the_app_of_the_stand_is_refused(self):
+        """Each thing the stand adds is enough by itself."""
+        import mac
+        ours, env = self.pages(BOTS), dict(line.split("=", 1) for line in run("env").stdout.splitlines())
+        fine = [env["BUZZ_UPDATER_ENDPOINT"], env["BUZZ_UPDATER_PUBLIC_KEY"], "team.nomadhouse.ai", *self.policies()]
+        dressed = re.sub(r"\{nomadCardBots:.*?\}", "{nomadCardBots:localStorage.getItem(`stand-no-bots`)?[]:[`%s`]}" % mac.STAND[0], ours)
+        for change, said in (({"pages": f"{ours};`nomadhouse.stand`"}, "nomadhouse.stand of the stand"),
+                             ({"pages": f"{ours};`wss://stand.nomadhub.test:9443/page`"}, "stand.nomadhub.test of the stand"),
+                             ({"pages": f"{ours};`stand-no-bots`"}, "stand-no-bots of the stand"),
+                             ({"pages": f"{ours};`{mac.STAND[0]}`"}, f"{mac.STAND[0]} of the stand"),
+                             ({"pages": dressed}, "no single list of bots"),
+                             ({"strings": [*fine, "CARDS_WITHOUT"]}, "CARDS_WITHOUT of the stand")):
+            result = self.check(self.make(**change))
+            self.assertNotEqual(result.returncode, 0, change)
+            self.assertIn(said, result.stderr)
 
     def test_expected_app(self):
         result = self.check(self.make())
@@ -561,11 +658,14 @@ class App(Temp):
             {"strings": [endpoint, "team.nomadhouse.ai"]},
             {"strings": [endpoint, key]},
             {"strings": [endpoint, key, "team.nomadhouse.ai"]},
-            {"strings": [endpoint, key, "team.nomadhouse.ai", theirs]},
+            *({"strings": [endpoint, key, "team.nomadhouse.ai", policy]} for policy in self.policies()),
+            {"strings": [endpoint, key, "team.nomadhouse.ai", *self.policies(), theirs]},
             {"arm64": False},
             {"tools": ("buzz", "goose-acp")},
             {"tools": ("buzz", "buzz-agent-command", "goose-acp", "other")},
             {"pages": "nothing"},
+            {"pages": self.pages(BOTS).replace("nomadhouse.card", "")},
+            {"pages": self.pages(BOTS) + self.pages(BOTS)},
         ):
             self.assertNotEqual(self.check(self.make(**change)).returncode, 0, change)
 

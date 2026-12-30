@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Сколько стаканов продадим к концу лета</title>
+<style>
+  body{margin:0;padding:16px;background:var(--background,#fff);color:var(--foreground,#171717);
+    font:16px/1.35 var(--font-sans,-apple-system,system-ui,sans-serif);-webkit-text-size-adjust:100%}
+  .row{display:flex;flex-wrap:wrap;gap:8px}
+  button{font:inherit;min-height:44px;padding:0 16px;border-radius:22px;border:1px solid var(--border,#d4d4d4);
+    background:none;color:inherit;touch-action:manipulation}
+  button[aria-pressed=true]{background:var(--foreground,#171717);color:var(--background,#fff)}
+  h1{margin:14px 0 6px;font-size:22px;line-height:1.2}
+  .big{gap:6px 32px}
+  .big b{display:block;font-size:40px;line-height:1.1;font-variant-numeric:tabular-nums}
+  .big span{color:var(--muted-foreground,#737373)}
+  svg{display:block;width:100%;height:200px;touch-action:pan-y;overflow:visible}
+  svg text{fill:var(--muted-foreground,#737373);font-size:13px}
+  .grid{stroke:var(--border,#d4d4d4)} .was{stroke:var(--muted-foreground,#737373)} .now{stroke:var(--chart-1,#2563eb)}
+  .was,.now{fill:none;stroke-width:2.5} .was{stroke-dasharray:5 5} .dot{fill:var(--chart-1,#2563eb)}
+  #tip{min-height:24px;margin:8px 0;font-variant-numeric:tabular-nums}
+  .levers{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:4px 28px;margin-top:8px}
+  label{display:block} label b{float:right;font-variant-numeric:tabular-nums}
+  input{width:100%;height:44px;margin:0;accent-color:var(--chart-1,#2563eb);touch-action:pan-y}
+  /* The picture is taken at 720 and shown in a phone's feed at 0.39 of its size: what must be read there is big here. */
+  @media (min-width:600px){h1{font-size:34px} .big b{font-size:68px} .big span{font-size:24px} svg text{font-size:16px} .now{stroke-width:4}}
+</style>
+</head>
+<body>
+<div class="row" id="presets"></div>
+<h1 id="say"></h1>
+<div class="row big" id="big"></div>
+<div id="tip"></div>
+<svg id="plot" role="img" aria-label="Стаканов в день: как сейчас и с рычагами"></svg>
+<div class="levers" id="levers"></div>
+<script>
+(() => {
+  const now = { price: 200, stands: 3, rain: 20 };
+  const presets = { 'Как сейчас': {}, 'Вторая точка': { stands: 6 }, 'Дешевле': { price: 150 }, 'Всё сразу': { stands: 6, price: 150 } };
+  const levers = [['price', 'Цена стакана', 100, 400, 10, v => v + ' ₸'], ['stands', 'Точек продажи', 1, 10, 1, v => v], ['rain', 'Дождливых дней', 0, 60, 5, v => v + ' %']];
+  const DAYS = 90, $ = id => document.getElementById(id), num = v => Math.round(v).toLocaleString('ru-RU');
+  const model = s => Array.from({ length: DAYS + 1 }, (_, d) =>
+    now.stands * 40 + (s.stands * 60 * (300 - s.price / 2) / 200 * (1 - s.rain / 100) - now.stands * 40) * (1 - Math.exp(-d / 25)));
+  let state = { ...now, ...presets['Вторая точка'] }, at = DAYS;
+  const el = (tag, attrs = {}, text) => {
+    const e = tag === 'svg' || attrs.svg ? document.createElementNS('http://www.w3.org/2000/svg', tag) : document.createElement(tag);
+    for (const k in attrs) if (k !== 'svg') e.setAttribute(k, attrs[k]);
+    if (text !== undefined) e.textContent = text;
+    return e;
+  };
+  function draw() {
+    const was = model(now), will = model(state), max = Math.max(...was, ...will) * 1.1, w = $('plot').clientWidth, h = 200;
+    const x = d => 40 + (w - 48) * d / DAYS, y = v => h - 24 - (h - 40) * v / max;
+    const line = a => a.map((v, d) => (d ? 'L' : 'M') + x(d).toFixed(1) + ' ' + y(v).toFixed(1)).join('');
+    const parts = [0, .5, 1].flatMap(k => [
+      el('line', { svg: 1, class: 'grid', x1: 40, x2: w - 8, y1: y(max * k / 1.1), y2: y(max * k / 1.1) }),
+      el('text', { svg: 1, x: 32, y: y(max * k / 1.1) + 4, 'text-anchor': 'end' }, num(max * k / 1.1))]);
+    for (const [d, t, a] of [[0, 'июнь', 'start'], [DAYS, 'конец августа', 'end']]) parts.push(el('text', { svg: 1, x: x(d), y: h - 4, 'text-anchor': a }, t));
+    parts.push(el('path', { svg: 1, class: 'was', d: line(was) }), el('path', { svg: 1, class: 'now', d: line(will) }),
+      el('circle', { svg: 1, class: 'dot', cx: x(at), cy: y(will[at]), r: 5 }));
+    $('plot').replaceChildren(...parts);
+    $('tip').textContent = `День ${at}: с рычагами ${num(will[at])}, как сейчас ${num(was[at])}`;
+    const change = Math.round((will[DAYS] / was[DAYS] - 1) * 100);
+    $('say').textContent = !change ? 'Продажи не изменятся' : `Продажи ${change > 0 ? 'вырастут' : 'упадут'} на ${Math.abs(change)} %`;
+    $('big').replaceChildren(...[[num(will[DAYS]), 'стаканов в день'], [num(will[DAYS] * state.price) + ' ₸', 'выручка в день']].map(([v, t]) => {
+      const box = el('div'); box.append(el('b', {}, v), el('span', {}, t)); return box; }));
+    for (const b of $('presets').children) b.setAttribute('aria-pressed', JSON.stringify({ ...now, ...presets[b.textContent] }) === JSON.stringify(state));
+    for (const [k, , , , , show] of levers) { $(k).value = state[k]; $(k + '-v').textContent = show(state[k]); }
+  }
+  for (const name in presets) { const b = el('button', { type: 'button' }, name); b.addEventListener('click', () => { state = { ...now, ...presets[name] }; draw(); }); $('presets').append(b); }
+  for (const [k, title, min, max, step] of levers) {
+    const l = el('label', {}, title + ' '), i = el('input', { type: 'range', id: k, min, max, step });
+    i.addEventListener('input', () => { state = { ...state, [k]: +i.value }; draw(); });
+    l.append(el('b', { id: k + '-v' }), i); $('levers').append(l);
+  }
+  const point = e => { const r = $('plot').getBoundingClientRect(); at = Math.max(0, Math.min(DAYS, Math.round((e.clientX - r.left - 40) / (r.width - 48) * DAYS))); draw(); };
+  $('plot').addEventListener('pointermove', point); $('plot').addEventListener('pointerdown', point);
+  addEventListener('resize', draw); draw();
+})();
+</script>
+</body>
+</html>

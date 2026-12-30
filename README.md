@@ -128,6 +128,34 @@ it copies the key from Buzz's record, refuses programs, survives a Sign out in B
 data folder while stock Buzz does, and asks no address that is switched off. The app is signed ad hoc there
 with our rights file, so this says nothing about how the Keychain treats a Developer ID signature.
 
+## Live cards in the Mac app
+
+A bot's message can carry a card: HTML with levers, inside the signed message, beside a picture of it. The plugin
+`mac/files/src/bundled/nomad-card/` runs it in the feed, in the app's own `ScriptFrame`; the phone, stock Buzz and every
+failure show the picture. It needs macOS 26.2.
+
+- **Who is believed.** Only a message signed by a key in `bots.js`. That list is the switch of the whole feature: with an
+  empty one the plugin does nothing. `test/mac.test` holds the agreed keys, and `mac.py check-app` refuses an app whose
+  built pages have other keys or anything of the stand below.
+- **The cage.** `card-frame.js` is the bridge's own file, the same for the bridge, the Mac and the phone. It is never
+  edited here; `test/mac.test` holds its hash. It gives no element an address: WebKit connects to the host of a link into
+  a new window before anybody is asked, and neither a policy nor a content rule stops that. A card with a link in it is
+  its picture.
+- **The network.** Our content policy has no page of the network in `frame-src` (upstream has one), for a card can speak to
+  every frame of the window.
+- **Endless loops.** A card shares the app's process, so a loop in it stops the app, once. A Worker then writes the live
+  cards down, and the last thousand written there do not run on that Mac again. If the page's process dies, the cards that
+  ran wait for the next start of the app. If the Worker or its file does not start, all cards stay pictures, and Manage
+  plugins shows why beside the plugin.
+- **The keyboard.** A card that takes the focus from a field of the app by itself is over: what a person types to somebody
+  else does not go into a card.
+
+`mac-cards` is the stand of attacks (`test/cards/`): the real app and upstream's own server on a throwaway machine, hostile
+cards in signed messages, every way to the network with a host name of its own. Its `links` part runs the bridge's
+own list of links (`links.json`, made from the bridge's `test/stubs/links.ts`), its `guards` part takes away each native
+guard in turn and has to see something get out. The app of the stand is built apart (`test/cards/dress.py`): it believes
+the stand's bot, runs the stand's code in its page, and is never signed.
+
 ## Trying the signed release before anyone's Mac
 
 `trial-mac` runs the signed disk image beside stock Buzz on a throwaway machine with a temporary key. It can

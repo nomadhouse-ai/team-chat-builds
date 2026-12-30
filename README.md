@@ -137,7 +137,9 @@ failure show the picture. It needs macOS 26.2.
 - **Who is believed.** Only a message signed by a key in `bots.js`. The list is empty now, and that is the switch of the
   whole feature: with an empty list the plugin does nothing.
 - **The cage.** `card-frame.js` is the bridge's own file, the same for the bridge, the Mac and the phone. It is never
-  edited here; `test/mac.test` holds its hash.
+  edited here; `test/mac.test` holds its hash. It gives no element an address: WebKit connects to the host of a link into
+  a new window before anybody is asked, and neither a policy nor a content rule stops that. A card with a link in it is
+  its picture.
 - **The network.** Our content policy has no page of the network in `frame-src` (upstream has one), for a card can speak to
   every frame of the window.
 - **Endless loops.** A card shares the app's process, so a loop in it stops the app, once. A Worker then writes the live
@@ -145,7 +147,8 @@ failure show the picture. It needs macOS 26.2.
   and Manage plugins shows why beside the plugin.
 
 `mac-cards` is the stand of attacks (`test/cards/`): the real app and upstream's own server on a throwaway machine, hostile
-cards in signed messages, every way to the network with a host name of its own. Its `guards` part takes away each native
+cards in signed messages, every way to the network with a host name of its own. Its `links` part runs the bridge's
+own list of links (`links.json`, made from the bridge's `test/stubs/links.ts`), its `guards` part takes away each native
 guard in turn and has to see something get out. The app of the stand is built apart (`test/cards/dress.py`): it believes
 the stand's bot, runs the stand's code in its page, and is never signed.
 

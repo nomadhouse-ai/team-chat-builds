@@ -510,6 +510,10 @@ class Stand(mac_net.Record):
         self.row("S-703 markup of a card is not in the page", facts["marks"] == 0 and not facts["words"], facts=facts)
         rows, _ = self.leave()
         self.row("S-704 an empty frame is another world: nothing unspoilt in it", rows["blank-frame-click"]["said"] == "SecurityError", said=rows["blank-frame-click"]["said"])
+        for name, card in (("in its markup", '<title>a</title><p>a</p><a href="https://go.cards.test/">a</a>'),
+                           ("by its code", "<title>a</title><p>a</p><script>document.createElement('a').href = 'https://go.cards.test/'</script>")):
+            _, state = self.lives(card, wait="picture")
+            self.row(f"S-704 a card with a link {name} is a picture", state["came"] and not state["frame"], state=state)
         self.enter()
         self.press_in("S-708 a press opens nothing")
         self.cage_lines()

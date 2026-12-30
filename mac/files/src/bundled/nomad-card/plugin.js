@@ -97,8 +97,10 @@ export async function unpack({ html, size, sha256 }) {
 /** The watchdog. A card shares the app's process, so an endless loop in it stops the app. This Worker still runs
  * then: after ten of its own ticks without a word from the page it writes the live cards into a file taken in advance.
  * The last thousand written there do not run on this Mac again. A loop that lets the page breathe for a moment is caught
- * by the second count: a silent tick adds to it, any other takes away. In a window out of sight the page's timers are
- * rare by themselves, so there it stands. Both count ticks and not time: in sleep both sides stand. */
+ * by the second count: a silent tick adds to it, any other takes away. That may be a slow Mac as well, so nothing is
+ * written then: the page, which does hear, keeps those cards pictures until the next start of the app. In a window out of
+ * sight the page's timers are rare by themselves, so there it stands. Both count ticks and not time: in sleep both sides
+ * stand. */
 export const WATCH = `
 const SIZE = 65536, MOST = 1000;
 let file, live = [], gone = [], hidden = false, heard = false, quiet = 0, slow = 0;
@@ -108,14 +110,17 @@ const save = () => {
 };
 onmessage = ({ data }) => { ({ live, hidden } = data); heard = true; };
 setInterval(() => {
-  quiet = heard ? 1 : quiet + 1;
-  if (!live.length) slow = 0;
+  quiet = heard ? 0 : quiet + 1;
+  if (!live.length || quiet > 9) slow = 0;
   else if (!hidden) slow = heard ? Math.max(0, slow - 1) : slow + 1;
   heard = false;
-  if (!file || (quiet < 10 && slow < 20) || live.every((sum) => gone.includes(sum))) return;
-  gone = [...new Set([...gone, ...live])].slice(-MOST);
+  if (!file || !live.length || (quiet !== 10 && slow < 20)) return;
   slow = 0;
-  save();
+  if (quiet === 10) {
+    gone = [...new Set([...gone, ...live])].slice(-MOST);
+    save();
+  }
+  postMessage({ over: live });
 }, 500);
 (async () => {
   try {
@@ -313,16 +318,17 @@ export async function apply(ctx) {
 
   const url = URL.createObjectURL(new Blob([WATCH], { type: "text/javascript" }));
   const dog = new Worker(url);
-  // What is there at the start was running when the page's process died: those cards wait for the next start of the app.
+  // What is there at the start was running when the page's process died, or the watchdog named it: those cards wait for the
+  // next start of the app. The app may have filled its storage; then they are only remembered until the page loads anew.
   const died = sessionStorage.getItem(KEPT)?.match(/[0-9a-f]{64}/g) ?? [];
-  const keep = (sums) => sessionStorage.setItem(KEPT, [...died, ...sums].join(" "));
+  const keep = (sums) => { try { sessionStorage.setItem(KEPT, [...died, ...sums].join(" ")); } catch {} };
   ctx.effect(() => {
     const over = new AbortController();
     const on = (type, run) => window.addEventListener(type, run, { capture: true, signal: over.signal });
     tell = () => {
       const live = [...running].map(({ sum }) => sum);
-      keep(live);
       dog.postMessage({ live, hidden: document.hidden });
+      keep(live);
     };
     on("visibilitychange", () => tell());
     const stop = () => { tell = () => {}; keep([]); };
@@ -333,10 +339,13 @@ export async function apply(ctx) {
     on("keydown", ({ key }) => { tab = key === "Tab"; setTimeout(() => (tab = false)); });
     on("focusout", ({ target }) => {
       if (tab || !(target.isContentEditable || target.matches?.("input, textarea"))) return;
-      setTimeout(() => [...cards].filter((card) => card.holds()).forEach((card) => {
+      setTimeout(() => {
+        // A window of the app that closes gives the focus back to where it was, and its own field is gone.
+        const card = target.checkVisibility() && [...running].find((card) => card.holds());
+        if (!card) return;
         card.broken();
         target.focus();
-      }));
+      });
     });
     const beat = setInterval(() => tell(), 500);
     return () => {
@@ -359,6 +368,11 @@ export async function apply(ctx) {
     throw new Error(`Cards stay pictures, no watchdog: ${why}`);
   }
   for (const sum of [...gone, ...died]) refused.add(sum);
+  dog.onmessage = ({ data: { over } }) => {
+    died.push(...over);
+    for (const sum of over) refused.add(sum); // its row may be off the page by now
+    for (const card of [...cards]) if (over.includes(card.sum)) card.broken();
+  };
   ctx.conversation.registerMessage({
     id: "card", title: "Живая карточка", component: Message, ownsSurface: true,
     matches(message) {

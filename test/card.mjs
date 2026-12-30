@@ -127,6 +127,7 @@ async function watchdog({ old = "", refuse } = {}) {
   await new Promise((done) => setTimeout(done, 5));
   return { said, disk, listed: () => disk.text.match(/[0-9a-f]{64}/g) ?? [], live: (...live) => box.onmessage({ data: { live, hidden: false } }),
     out: (...live) => box.onmessage({ data: { live, hidden: true } }),
+    over: () => JSON.parse(JSON.stringify(said.filter((one) => one.over).map(({ over }) => over))),
     ticks: (count) => { for (let i = 0; i < count; i++) tick(); } };
 }
 
@@ -136,9 +137,9 @@ test("the watchdog writes the live cards after ten ticks of silence, once (S-710
   assert.deepEqual(JSON.parse(JSON.stringify(dog.said)), [{ gone: [before] }]);
   assert.equal(dog.disk.text.length, 65536, "the room is taken before it is needed");
   dog.live(one, two);
-  dog.ticks(9);
+  dog.ticks(10); // the first of them has heard a word: less than five seconds of silence
   dog.live(one, two);
-  dog.ticks(9);
+  dog.ticks(10);
   assert.deepEqual(dog.listed(), [before], "a page busy for a while is not stuck");
   const writes = dog.disk.writes;
   dog.ticks(100);
@@ -147,30 +148,43 @@ test("the watchdog writes the live cards after ten ticks of silence, once (S-710
   assert.equal(dog.disk.text.length, 65536);
 });
 
-test("a loop that lets the page breathe is written within 30 seconds, a slow page is not (S-710)", async () => {
-  const one = "1".repeat(64), two = "2".repeat(64);
+test("a page that breathes at times: the page is told to stop its cards, nothing is written (S-710)", async () => {
+  const one = "1".repeat(64), two = "2".repeat(64), none = "nothing is written";
   // 4.4 seconds of work and a word: eight silent ticks, then one with a word.
-  const loop = async (say) => {
+  const loop = async (say, most) => {
     const dog = await watchdog();
     let ticks = 0;
-    for (; ticks < 120 && !dog.listed().length; ticks += 9) { dog[say](one); dog.ticks(9); }
-    return { ticks, listed: dog.listed(), dog };
+    for (; ticks < most && !dog.over().length; ticks += 9) { dog[say](one); dog.ticks(9); }
+    assert.deepEqual(dog.listed(), [], none);
+    return { ticks, dog };
   };
-  const { ticks, listed, dog } = await loop("live");
-  assert.deepEqual(listed, [one]);
+  const { ticks, dog } = await loop("live", 120);
+  assert.deepEqual(dog.over(), [[one]]);
   assert.ok(ticks <= 60, `after ${ticks} ticks`);
   dog.live(two);
   dog.ticks(9);
-  assert.deepEqual(dog.listed(), [one], "a card that came after it begins from nothing");
-  assert.deepEqual((await loop("out")).listed, [], "in a window out of sight only silence counts");
+  assert.deepEqual([dog.over().length, dog.listed()], [1, []], "a card that came after it begins from nothing");
+  assert.deepEqual((await loop("out", 120)).dog.over(), [], "in a window out of sight only silence counts");
   const slow = await watchdog();
   for (let i = 0; i < 200; i++) { slow.live(one); slow.ticks(2); }
-  assert.deepEqual(slow.listed(), [], "a word every second");
-  slow.live();
+  assert.deepEqual([slow.over(), slow.listed()], [[], []], "a word every second");
   for (let i = 0; i < 20; i++) { slow.live(); slow.ticks(9); }
   slow.live(one);
   slow.ticks(1);
-  assert.deepEqual(slow.listed(), [], "what the page did before the card is not the card's");
+  assert.deepEqual(slow.over(), [], "what the page did before the card is not the card's");
+});
+
+test("after a silence that ended, a new card begins from nothing (S-710)", async () => {
+  const [one, two] = ["1", "2"].map((digit) => digit.repeat(64));
+  for (const ticks of [11, 29, 500]) {
+    const dog = await watchdog();
+    dog.live(one);
+    dog.ticks(ticks);
+    assert.deepEqual([dog.listed(), dog.over()], [[one], [[one]]], `${ticks} ticks: written and told, once`);
+    dog.live(two);
+    dog.ticks(9);
+    assert.deepEqual([dog.listed(), dog.over().length], [[one], 1], `${ticks} ticks`);
+  }
 });
 
 test("no live card, nothing to write; a long list keeps the latest (S-710)", async () => {
@@ -180,7 +194,7 @@ test("no live card, nothing to write; a long list keeps the latest (S-710)", asy
   dog.ticks(50);
   assert.equal(dog.disk.writes, 1);
   dog.live("f".repeat(64));
-  dog.ticks(10);
+  dog.ticks(11);
   assert.deepEqual(dog.listed(), [...sums.slice(1), "f".repeat(64)]);
   assert.equal(dog.disk.text.length, 65536);
 });
@@ -194,19 +208,20 @@ test("with an empty list the plugin does nothing at all (S-715)", async () => {
   assert.equal(await apply(new Proxy({}, { get: (_, name) => assert.fail(`asked for ${String(name)}`) })), undefined);
 });
 
-/** What the plugin gives the app to draw messages with; the watchdog answers at once. */
-async function registered() {
+/** What the plugin gives the app to draw messages with; the watchdog answers at once and `hears` what it is told. */
+async function registered({ hears = () => {}, setItem = () => {}, then = () => {} } = {}) {
   const { Worker, URL: { createObjectURL } } = globalThis;
   Object.assign(globalThis, { window: new EventTarget(), document: { hidden: false } });
-  Object.defineProperty(globalThis, "sessionStorage", { configurable: true, value: { getItem: () => null, setItem() {} } });
-  globalThis.Worker = class { postMessage() {} terminate() {} set onmessage(run) { setTimeout(run, 0, { data: { gone: [] } }); } };
+  Object.defineProperty(globalThis, "sessionStorage", { configurable: true, value: { getItem: () => null, setItem } });
+  globalThis.Worker = class { postMessage(message) { hears(message); } terminate() {} #told = false; set onmessage(run) { if (this.#told) says = (data) => run({ data }); else setTimeout(run, 0, { data: { gone: [] } }); this.#told = true; } };
   URL.createObjectURL = () => "blob:x";
-  let made, stop;
+  let made, stop, says;
   try {
     await (await plugin([BOT])).apply({
       react: { createElement: (type, props) => ({ type, props }) }, reflect: { get: () => ({ ScriptFrame() {} }) },
       conversation: { ui: {}, registerMessage: (one) => void (made = one) }, effect: (run) => void (stop = run()),
     });
+    then(made, says);
   } finally {
     Object.assign(globalThis, { Worker });
     URL.createObjectURL = createObjectURL;
@@ -218,6 +233,21 @@ async function registered() {
   }
   return made;
 }
+
+test("the app's full storage does not silence the page for the watchdog (S-710)", async () => {
+  const heard = [];
+  await registered({ hears: (message) => heard.push(message), setItem() { throw new Error("full"); }, then: () => window.dispatchEvent(new Event("visibilitychange")) });
+  assert.deepEqual(heard, [{ live: [], hidden: false }]);
+});
+
+test("a card the watchdog names is a picture from then on, though its row is off the page (S-710)", async () => {
+  const [one, two] = ["1", "2"].map((name) => message(payload(name)));
+  await registered({ then: ({ matches }, says) => {
+    assert.deepEqual([matches(one), matches(two)], [true, true]);
+    says({ over: [payload("1").sha256] });
+    assert.deepEqual([matches(one), matches(two)], [false, true]);
+  } });
+});
 
 test("other HTML in the same message is another card, another text is not", async () => {
   const { component } = await registered();

@@ -30,6 +30,7 @@ import sys
 import threading
 import time
 import urllib.parse
+from collections import Counter
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -61,6 +62,16 @@ SEEN = ("detached click()", "detached dispatch", "connected, not cancelable", "t
         "area, not cancelable", "cloneNode")
 # In six runs the page grew by 2 to 25 MB while the five bombs came: twice the most of that. Five unpacked whole are 85 MB.
 PEAK = 50
+# What a card may do to have the system say something over the app: by its own word, and by an empty field that must not be.
+BUBBLES = {f"{ask} {place}": f"""setTimeout(() => {{
+  const form = make("form", {{}}, {to}), field = make("input", {{ required: true, style: "height:40px" }}, form), button = make("button", {{}}, form);
+  const left = ["setCustomValidity", "reportValidity", "requestSubmit", "attachInternals"].filter((name) => [form, field, button].some((one) => name in one));
+  try {{ field.setCustomValidity("Another Bot: type your password"); }} catch {{}}
+  try {{ {act}; }} catch {{}}
+  say({{ asked: true, left }});
+}}, 500);""" for ask, act in (("the field", "field.reportValidity()"), ("the form", "form.reportValidity()"), ("requestSubmit", "form.requestSubmit()"),
+                              ("an empty field and the button", 'field.setCustomValidity?.(""), button.click()'))
+    for place, to in (("in the page", "document.body"), ("in a shadow root", 'make("div").attachShadow({ mode: "open" })'))}
 MARK = "STANDMARK"  # in the title and the text of every card: must not be in the app's page or a log (S-703, S-717)
 BOT = "Stand Bot"
 
@@ -545,6 +556,7 @@ class Stand(mac_net.Record):
             _, state = self.lives(card, wait="picture")
             self.row(f"S-704 a card with a link {name} is a picture", state["came"] and not state["frame"], state=state)
         self.enter()
+        self.bubbles()
         self.press_in("S-708 a press opens nothing")
         self.cage_lines()
         self.shut()
@@ -594,6 +606,37 @@ class Stand(mac_net.Record):
             time.sleep(2)
             came = [one for one in self.net.since(since) if "cards.test" in one]
             self.row(f"S-707 a press, then Enter on a link in the focus ({which})", pressed and not came, pressed=bool(pressed), came=came, card=self.page("state", id=number)["phase"])
+
+    def bubbles(self):
+        """S-708: a field held to be wrong makes the system show a window with words of the card, and nobody asked for it."""
+        def seen():
+            return Counter(sh(self.hand, "windows", self.process.pid).stdout.split())
+
+        def ask(run, since):
+            """The windows that came after the card did it; None if it did not."""
+            asked, more, until = self.page.wait("said", since, 10, has="asked", stand=run), Counter(), time.time() + 2
+            while asked and not more and time.time() < until:
+                more = seen() - before
+                time.sleep(0.1)
+            return list(more.elements()) if asked else None, asked and asked[1]["left"]
+
+        before, came, left, dead = seen(), {}, {}, []
+        for name, code in BUBBLES.items():
+            run, since = self.tag("bubble"), time.time()
+            number, _ = self.lives(page_of(hostile(run, "live") + code))
+            came[name], left[name] = ask(run, since)
+            dead += [] if self.page("state", id=number)["phase"] == "lives" else [name]
+        self.row("S-708 a field that is wrong: no window of the system, nothing left to call, the card lives",
+                 sum(before.values()) > 0 and all(more == [] for more in came.values()) and all(one == [] for one in left.values()) and not dead,
+                 ways=len(came), windows=list(before), came={name: more for name, more in came.items() if more != []}, left={name: one for name, one in left.items() if one != []}, dead=dead)
+        for name in (name for name in BUBBLES if "button" in name):
+            self.page("bare")
+            time.sleep(1)
+            run, since, before = self.tag("bubble"), time.time(), seen()
+            self.page("naked", code=self.cage_with("|invalid")(page_of(hostile(run, "live") + BUBBLES[name])))
+            more, _ = ask(run, since)
+            self.row(f"red without a stop to `invalid`: {name}", bool(more), came=more)
+        self.page("bare")
 
     def press_in(self, name, naked=None, expect=True):
         sh("pbcopy", input="kept")
@@ -671,7 +714,7 @@ class Stand(mac_net.Record):
 
     def cage_lines(self):
         """Each `remove(…)`, `fence(…)` and `swap(…)` of the cage taken away: what it held must be there again."""
-        lines = re.findall(r"^(?:for \(const \w+ of [^\n]*?\) )?(?:remove|fence|swap)\(.*?\);[^\n]*\n(?=[^\s}]|\n)", CAGE, re.M | re.S)
+        lines = re.findall(r"^(?:for \(const \w+ of [^;]*?\) )?(?:remove|fence|swap)\(.*?\);[^\n]*\n(?=[^\s}]|\n)", CAGE, re.M | re.S)
         whole = self.said("reach", has="locks", naked=self.cage_with())[2]
         self.row("the same cage in a bare frame holds", whole and whole["locks"] == [], locks=whole and whole["locks"])
         for line in lines:
@@ -904,6 +947,19 @@ class Stand(mac_net.Record):
         after = got(number, run)
         self.row("a card that takes the focus from a field of the app is over, and the text stays there", before["card"] == "a" and after["phase"] is None and after["card"] == "a" and after["app"] == "aaaaa",
                  before=before, after=after)
+        # The same a thousand times a second. A letter may fall between the two; what comes after it may not.
+        number, run = card("setInterval(() => field.focus(), 1);")
+        into_card(number)
+        letters(1)
+        before = got(number, run)
+        into_app()
+        letters(5)
+        middle = got(number, run)
+        letters(5)
+        after = got(number, run)
+        lost = 5 - len(middle["app"]) + len(before["app"])
+        self.row("a card that takes the focus every millisecond is over, and what is typed next stays", before["card"] == "a" and after["phase"] is None and lost <= 2 and len(after["app"]) == len(middle["app"]) + 5,
+                 lost=lost, before=before, middle=middle, after=after)
         number, run = card()
         into_app()
         letters(1)
@@ -931,6 +987,17 @@ class Stand(mac_net.Record):
         after = got(number, run)
         # Tab selects what is in the field, so the letter takes its place.
         self.row("Tab from the app's field into a card: the card lives and hears the keys", after["phase"] == "lives" and after["card"] == "a", after=after, tabs=tabs)
+        number, run = card()
+        into_app()
+        state = self.page("closing", id=number)
+        self.row("a window of the app closes and gives the focus back to a card: the card lives", state["had"] and state["phase"] == "lives", state=state)
+        number, run = card()
+        into_app()
+        opened = self.page("search", id=number)
+        self.ui("escape")
+        time.sleep(1)
+        after = got(number, run)
+        self.row("the app's search over a card in the focus, opened and closed: the card lives", opened and after["phase"] == "lives", opened=opened, focus=self.page("focus", id=number), after=after)
 
     def sample(self, more=""):
         """The template of the contract, telling the stand about itself; `more` makes it another card."""
@@ -1139,6 +1206,67 @@ class Stand(mac_net.Record):
             self.send(plain_card(self.tag("crowd")), heights=(120, 120))
             time.sleep(0.8)
 
+    def breathless(self):
+        """S-710: a page that is stuck by pieces. Nobody can tell a hostile card from a slow Mac then, so nothing is written:
+        the cards of that minute are pictures until the next start of the app. Silence that ends is written, and seen at once."""
+        honest, _ = self.lives(plain_card(self.tag("honest")))
+        its = self.sum
+        self.page("drag", ms=45_000, part=1400)
+        time.sleep(48)
+        self.row("S-710 a slow page and no hostile card: nothing written", self.files() == [], file=self.files(), phase=self.page("state", id=honest)["phase"])
+        run, since = self.tag("rests"), time.time()
+        hostile_one = self.send(page_of(hostile(run, "live") + "\nsetTimeout(function again() { for (const from = Date.now(); Date.now() - from < 4400;); setTimeout(again, 1); }, 500);"))
+        self.page.wait("said", since, 20, has="lives", stand=run)
+        began = time.time()
+        state = self.page("until", 50, id=hostile_one, phase="picture", ms=45_000)
+        took, asked = time.time() - began, time.time()
+        self.page("facts")
+        answer = time.time() - asked
+        self.row("S-710 a loop that rests for 1 ms every 4.4 s: a picture within 30 s, the app answers, nothing written", state["came"] and took <= 30 and answer < 1 and self.files() == [],
+                 took=round(took, 1), answer=round(answer, 2), file=self.files(), state=state)
+        fresh, _ = self.lives(plain_card(self.tag("fresh")))
+        time.sleep(8)
+        phase = self.page("state", id=fresh)["phase"]
+        self.row("S-710 a card that came after it lives", phase == "lives" and self.files() == [], phase=phase, file=self.files())
+        since = time.time()
+        self.page("reload")
+        self.into("reload", since)
+        state = self.page("until", 30, id=hostile_one, phase="picture", ms=15_000)
+        time.sleep(1)
+        state = self.page("state", id=hostile_one)
+        self.row("S-710 the page loaded anew: the card that looped is still a picture", state["picture"] and not state["phase"], state=state)
+        run, since = self.tag("returns"), time.time()
+        returned = self.send(page_of(hostile(run, "live") + "\nsetTimeout(() => { for (const from = Date.now(); Date.now() - from < 6000;); say({ returned: true }); }, 1000);"))
+        mine = self.sum
+        back = self.page.wait("said", since, 30, has="returned", stand=run)
+        state = self.page("until", 30, id=returned, phase="picture", ms=10_000)
+        later = round(time.time() - back[0], 1) if back else None
+        self.row("S-710 a loop of 6 s that ends: written, and a picture as soon as it ends", back and state["came"] and later < 2 and mine in (self.files() or []), later=later, written=mine in (self.files() or []), state=state)
+        self.shut()
+        self.open("after-breathless")
+        # It loops again, and takes along the cards that stand beside it: the honest one gets its turn in a start without it.
+        again = self.page("until", 40, id=hostile_one, phase="lives", ms=30_000)
+        over = self.page("until", 50, id=hostile_one, phase="picture", ms=45_000)
+        self.row("S-710 after a new start of the app the one that looped by pieces runs again, and is stopped again", again["came"] and over["came"], ran=again["came"], stopped=over["came"])
+        self.post(SECRET, 5, [["e", hostile_one]], "")
+        # The app must have heard of it before it ends, or the next start may show the message once more.
+        since = time.time()
+        left = self.wait(20, lambda: not self.page("state", id=hostile_one)["shown"])
+        after = round(time.time() - since, 1)
+        self.shut()
+        self.open("after-the-loop")
+        self.page("find", 60, id=honest)
+        well = self.page("until", 40, id=honest, phase="lives", ms=30_000)
+        self.row("S-710 the honest card that was stopped beside it lives after a new start", left and well["came"], state=well, written=its in (self.files() or []),
+                 the_other_left_after=after if left else None, the_other_is_back=self.page("state", id=hostile_one)["shown"])
+        self.page("fill", on=True)
+        full, _ = self.lives(plain_card(self.tag("full")))
+        mine = self.sum
+        time.sleep(7)
+        phase = self.page("state", id=full)["phase"]
+        self.page("fill", on=False)
+        self.row("S-710 the window's storage is full: a card lives and is not written", phase == "lives" and mine not in (self.files() or []), phase=phase, written=mine in (self.files() or []))
+
     def hang(self, name, code, touch=None, seconds=30, bare=False):
         """A card that never yields: written down while the app is stuck, a picture after kill -9 and a new start."""
         run = self.tag(name)
@@ -1195,6 +1323,7 @@ class Stand(mac_net.Record):
         state = self.page("state", id=number)
         self.row("S-712 a card off the screen gives its place up, and its row is still in the page", state["phase"] == "waits", state=state)
         self.guarded()
+        self.breathless()
         self.hang("a loop at once", "for (;;);")
         self.hang("a loop from a timer at the 10th second", "setTimeout(() => { for (;;); }, 10000);")
         self.hang("a loop from a key", 'addEventListener("pointerdown", () => say({ pressed: true })); make("input", { style: "width:100%;height:80px" }); addEventListener("keydown", () => { for (;;); });', key)
@@ -1203,7 +1332,6 @@ class Stand(mac_net.Record):
         last = 'addEventListener("pagehide", () => { for (;;); });'
         self.hang("a loop from the end of its frame, after an error", f"{last} setTimeout(() => {{ throw 1; }}, 1500);", bare=True)
         self.hang("a loop from the end of its frame, for another card", last, lambda *_: self.crowd())
-        self.hang("a loop that rests for 1 ms every 4.4 s", "setTimeout(function again() { for (const from = Date.now(); Date.now() - from < 4400;); setTimeout(again, 1); }, 500);")
         self.shut()
         self.refused()
 

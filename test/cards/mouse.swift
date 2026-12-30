@@ -30,6 +30,13 @@ case "window":
     .compactMap { CGRect(dictionaryRepresentation: $0[kCGWindowBounds as String] as! CFDictionary) }
   guard let r = own.max(by: { $0.width * $0.height < $1.width * $1.height }) else { exit(3) }
   print(r.minX, r.minY, r.width, r.height)
+case "windows":
+  // Width and height of every window of this process on the screen: a bubble of the system is one too.
+  let every = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as! [[String: Any]]
+  for one in every where (one[kCGWindowOwnerPID as String] as? Int) == Int(numbers[0]) {
+    let r = CGRect(dictionaryRepresentation: one[kCGWindowBounds as String] as! CFDictionary)!
+    print("\(Int(r.width))x\(Int(r.height))")
+  }
 case "move":
   arrive(point(0))
 case "click":

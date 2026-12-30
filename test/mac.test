@@ -25,7 +25,7 @@ LAYER = ROOT / "mac"
 TOOL = ROOT / "tools" / "mac.py"
 WORKFLOW = ROOT / ".github" / "workflows" / "build-mac.yml"
 RIGHTS = {"com.apple.security.device.audio-input", "com.apple.security.device.camera"}
-CAGE = "b741dda18b9e91852e38ef86592608dbad0a209409bd87c33bc287abec498610"
+CAGE = "03993436710b484cde07c8deabb341932515114dbb599d46c7f4e45a27382a1a"
 KEYS = "crates/credential-store/src/lib.rs"
 # Whose cards run (JOY-10313): public keys, without names. A key comes or goes by a decision, and then here as well.
 BOTS = []

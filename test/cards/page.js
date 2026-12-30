@@ -178,6 +178,37 @@ export default async function ({ ctx, createRoot, send, args: { do: what, ...arg
       listen: () => { addEventListener("mousemove", (event) => { globalThis.standAt = { x: event.clientX, y: event.clientY }; }, true); return true; },
       pointer: () => globalThis.standAt ?? null,
       busy: ({ ms }) => { setTimeout(() => { for (const end = Date.now() + ms; Date.now() < end;); }, 50); return true; },
+      // A Mac with too much to do: the page works by pieces of `part` ms and rests a little between them.
+      drag: ({ ms, part }) => {
+        const over = Date.now() + ms;
+        setTimeout(function again() { for (const end = Date.now() + part; Date.now() < end;); if (Date.now() < over) setTimeout(again, 5); }, 50);
+        return true;
+      },
+      // The storage of the window, to its last letter.
+      fill: ({ on }) => {
+        for (const key of Object.keys(sessionStorage)) if (key.startsWith("stand-fill")) sessionStorage.removeItem(key);
+        if (on) for (let size = 4e6, i = 0; size >= 1;) try { sessionStorage.setItem(`stand-fill${i++}`, "x".repeat(size)); } catch { size = Math.floor(size / 2); }
+        return true;
+      },
+      // The app's window that closes: its field had the focus, the place that gets it back is a card.
+      closing: async ({ id }) => {
+        const field = document.body.appendChild(document.createElement("input"));
+        field.focus();
+        await pause(100);
+        const had = document.activeElement === field;
+        card(id).querySelector("iframe").focus();
+        field.remove();
+        await pause(500);
+        return { had, back: document.activeElement === card(id)?.querySelector("iframe"), ...state(id) };
+      },
+      // And a real one of the app: its search, opened while a card has the focus.
+      search: async ({ id }) => {
+        card(id).querySelector("iframe").focus();
+        document.querySelector('[aria-label="Search Buzz"]').click();
+        for (let turn = 0; turn < 40 && !document.activeElement.matches("input"); turn++) await pause(50);
+        return document.activeElement.matches("input");
+      },
+      focus: ({ id }) => document.activeElement === card(id)?.querySelector("iframe") ? "the card" : document.activeElement.tagName,
       socket: ({ address }) => { new WebSocket(address); return true; },
       // A page of the network in a frame of the app: our policy has no place for one (S-704).
       frame: ({ address }) => new Promise((done) => {

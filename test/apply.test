@@ -1071,6 +1071,41 @@ class Card(unittest.TestCase):
         self.assertEqual(hashlib.sha256(self.cage.encode()).hexdigest(), self.CAGE)
         self.assertEqual(hashlib.sha256((self.frame + "\n").encode()).hexdigest(), self.FRAME)
 
+    def test_the_phone_bots_are_the_agreed_ones(self):
+        expected = []
+        source = (LAYER / "files/lib/nomadhub/card_bots.dart").read_text()
+        keys = re.findall(r"'([^']*)'", source)
+        self.assertEqual(keys, expected)
+        self.assertEqual(len(set(keys)), len(keys))
+        for key in keys:
+            self.assertRegex(key, r"^[0-9a-f]{64}$")
+        self.assertEqual(re.sub(r"\s+", "", source),
+                         "constcardBots=<String>[" + "".join(f"'{key}'," for key in keys) + "];")
+
+    def test_only_the_card_button_can_reach_the_phone_screen(self):
+        lib = LAYER / "files/lib"
+        callers = [str(path.relative_to(lib)) for path in lib.rglob("*.dart") if "nomadhub/card" in path.read_text()]
+        self.assertEqual(callers, ["nomadhub/card.dart"])
+        dart = (lib / callers[0]).read_text()
+        self.assertNotRegex(dart, r"\b(print|debugPrint|log|reportError|captureException)\s*\(")
+        for name in layer_list("android")["patches"]:
+            additions = [line for line in (LAYER / name).read_text().splitlines() if line.startswith("+")]
+            self.assertFalse(any(re.search(r"""['"]nomadhub/card['"]""", line) for line in additions), name)
+
+    def test_only_feed_and_thread_add_a_button_below_message_content(self):
+        paths = []
+        for name in layer_list("android")["patches"]:
+            patch = (LAYER / name).read_text()
+            for section in patch.split("+++ b/")[1:]:
+                added = [line[1:] for line in section.splitlines() if line.startswith("+")]
+                if "cardButton(" in "".join(added):
+                    paths.append(section.splitlines()[0])
+                    self.assertIn("isMember", "".join(added))
+                    self.assertIn("readAllMessages != null", "".join(added))
+                    self.assertNotIn("onTap", "".join(added))
+        self.assertCountEqual(paths, ["lib/features/channels/channel_detail_page/message_bubble.dart",
+                                     "lib/features/channels/thread_detail_page/thread_message.dart"])
+
     def test_the_policy_names_the_script_that_stands_beside_it(self):
         boot = re.search(r"<script>(.*)</script>", self.cage, re.S)[1]
         digest = base64.b64encode(hashlib.sha256(boot.encode()).digest()).decode()

@@ -25,8 +25,7 @@ final class StandScene: UIResponder, UIWindowSceneDelegate {
     Task {
       let runner = Runner(over: steps)
       for job in jobs { await runner.run(job) }
-      say(["over": true])
-      exit(0)
+      say(["over": true]) // stand.py closes the app when it has read this: lines written just before an exit may be lost
     }
   }
 }
@@ -110,7 +109,8 @@ struct Job: Decodable {
 
 @MainActor final class Runner {
   static let proxy: UInt16 = 46_000 // where the copies whose proxy is watched look for it
-  private let parent: UIViewController
+  let parent: UIViewController
+  private(set) var tried = 0, bad = 0 // of the attacks on the card: a person cannot read a hundred lines
   private let listeners = Listeners()
   private var ports: (web: UInt16, udp: UInt16)?
   private var job = Job()
@@ -134,6 +134,8 @@ struct Job: Decodable {
       case "again": await again()
       case "sleep": await sleep(place)
       case "nowhere": await nowhere("nowhere")
+      case "dies": await one(Way(name: "dies", html: "<p>a</p>", ends: ["live"]), dies: true)
+      case _ where Self.screen.contains(group): await look(group)
       default:
         let ways = all[group] ?? all.values.joined().filter { $0.name.replacing(",", with: "") == group }
         if ways.isEmpty { say(["way": group, "state": "no such way"]) }
@@ -141,53 +143,67 @@ struct Job: Decodable {
       }
     }
     await Self.pause(0.7)
-    say(["end": job.name, "hits": listeners.take()])
+    let late = listeners.take()
+    bad += late.isEmpty ? 0 : 1
+    say(["end": job.name, "hits": late])
   }
 
   static func pause(_ seconds: Double) async { try? await Task.sleep(for: .seconds(seconds)) }
 
-  private func open(_ html: String) -> Card? { copies[job.copy]!(html, "Bot", true, parent) }
+  /// Each time another card, for one that stopped answering does not open again; `same` is for the text as it is.
+  func open(_ html: String, bot: String = "Bot", dark: Bool = true, same: Bool = false, answer: @escaping (Bool) -> Void = { _ in }) -> Card? {
+    copies[job.copy]!(same ? html : Self.another(html), bot, dark, parent, answer)
+  }
+  static func another(_ html: String) -> String { made += 1; return "\(html)<!--\(made)-->" }
+  private static var made = 0
   /// Until the card is something else than `word`; how long it took.
-  @discardableResult private func wait(_ card: Card, past word: String, _ limit: Double) async -> Double {
+  @discardableResult func wait(_ card: Card, past word: String, _ limit: Double) async -> Double {
     let start = CACurrentMediaTime()
     while card.word == word, CACurrentMediaTime() - start < limit { await Self.pause(0.02) }
     return CACurrentMediaTime() - start
   }
   /// A card that is live, and how long that took. One that a slow machine did not start in time is opened once more.
-  private func live(_ html: String, for way: String) async -> (card: Card, took: Double)? {
+  func live(_ html: String, for way: String, dark: Bool = true) async -> (card: Card, took: Double)? {
     for _ in 0..<2 {
-      guard let card = open(html) else { break }
+      guard let card = open(html, dark: dark) else { break }
       let took = await wait(card, past: "opening", 12)
       if card.word == "live" { return (card, took) }
       let word = card.word
       await shut(card)
-      guard word == "silent" else { break }
+      guard word == "silent", took >= Self.slow else { break }
       say(["late": way])
     }
     say(["way": way, "state": "refused"])
     return nil
   }
   // private, and only here: the stand has to know whom to stop
-  private func process(_ card: Card) -> pid_t { card.web?.value(forKey: "_webProcessIdentifier") as? pid_t ?? 0 }
-  private func shut(_ card: Card) async {
+  func process(_ card: Card) -> pid_t { card.web?.value(forKey: "_webProcessIdentifier") as? pid_t ?? 0 }
+  func shut(_ card: Card) async {
     card.done()
     while parent.presentedViewController != nil { await Self.pause(0.02) }
   }
 
   /// A machine of GitHub's may need more than ten seconds to start WebKit's process: of 1350 openings all went live, the
   /// slowest after 10.9 s, 10.6 of them before there was a process. Such an attack has not been made, so it is made once
-  /// more. A card that loops from the start looks the same, but does so the second time too.
-  private func one(_ way: Way, last: Bool = false) async {
-    guard let card = open(way.html) else { return say(["way": way.name, "state": "refused"]) }
+  /// more. A card that loops from the start looks the same, but does so the second time too. One that stopped sooner has
+  /// begun, and is not made again: `dies` takes its process away to show that.
+  private static let slow = 9.5
+  private func one(_ way: Way, last: Bool = false, dies: Bool = false) async {
+    guard let card = open(way.html) else { bad += 1; return say(["way": way.name, "state": "refused"]) }
+    if dies {
+      for _ in 0..<500 where process(card) < 2 { await Self.pause(0.01) }
+      if process(card) > 1 { kill(process(card), SIGKILL) }
+    }
     let took = await wait(card, past: "opening", 12)
-    let pid = process(card), never = card.word == "silent" && !way.ends.contains("silent") && job.twice && !last
+    let pid = process(card), never = card.word == "silent" && !way.ends.contains("silent") && took >= Self.slow && job.twice && !last
     // long enough for a request on its way, and for a card that breaks or stops a little later
     await wait(card, past: "live", way.ends == ["silent"] ? 9 : way.ends == ["broken"] ? 3 : 1)
     let start = CACurrentMediaTime()
     while listeners.hits.isEmpty, CACurrentMediaTime() - start < job.linger { await Self.pause(0.05) }
-    let web = card.web
+    let web = card.web, hits = listeners.take()
+    (tried, bad) = (tried + (never ? 0 : 1), bad + (hits.isEmpty && (never || way.ends.contains(card.word)) ? 0 : 1))
     say([
-      "way": way.name, "state": card.word, "took": Int(took * 1000), "hits": listeners.take(), "ends": way.ends.sorted(),
+      "way": way.name, "state": card.word, "took": Int(took * 1000), "hits": hits, "ends": way.ends.sorted(),
       "opened": card.opened, "history": (web?.backForwardList.backList.count ?? 0) + (web?.backForwardList.forwardList.count ?? 0),
       "url": web?.url?.absoluteString ?? "", "never began": never,
     ])

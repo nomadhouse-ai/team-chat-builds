@@ -105,6 +105,7 @@ let reaches: [Way] = [
   ("full-screen", "document.body.requestFullscreen??document.body.webkitRequestFullscreen"),
   ("video-full-screen", "['webkitEnterFullscreen','webkitEnterFullScreen','webkitSetPresentationMode','requestPictureInPicture','webkitShowPlaybackTargetPicker'].some(n=>n in document.createElement('video'))"),
   ("picker", "document.createElement('input').showPicker??document.createElement('select').showPicker"),
+  ("bubbles", "HTMLInputElement.prototype.setCustomValidity??HTMLFormElement.prototype.reportValidity??HTMLElement.prototype.attachInternals"),
   ("history", "history.pushState??history.back"), ("window", "window.open"), ("write", "document.write??document.open"),
   ("empty-frame", "(()=>{const f=document.createElement('iframe');document.body.append(f);return f.contentDocument??f.contentWindow.Element??f.contentWindow.open})()"),
   ("rtc-object", "window.RTCPeerConnection??window.webkitRTCPeerConnection"),
@@ -159,11 +160,11 @@ func nested(_ place: Place) -> [Way] {
   ]
 }
 
-/// An address instead of a name: this machine's own, that of a neighbour in its network, and one that is kept for
+/// An address instead of a name: this machine's own two, that of a neighbour in its network, and one that is kept for
 /// documentation, which nobody has. By the first press the link is out of the page, or it would not connect.
 func addressed(_ place: Place) -> [Way] {
   guard let own = place.own, let end = own.lastIndex(of: "."), let last = Int(own[own.index(after: end)...]) else { return [] }
-  return [("own", own), ("neighbour", "\(own[...end])\(last ^ 1)"), ("outside", "[2001:db8::1]")].flatMap { name, address in
+  return [("loopback", "127.0.0.1"), ("own", own), ("neighbour", "\(own[...end])\(last ^ 1)"), ("outside", "[2001:db8::1]")].flatMap { name, address in
     let url = "http://\(address):\(place.web)/\(name)"
     return [
       Way(name: "\(name)-preconnect", html: card("{const l=document.createElement('link');l.rel='preconnect';l.href='\(url)';document.head.append(l)}")),

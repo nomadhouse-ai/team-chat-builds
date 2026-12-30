@@ -37,11 +37,16 @@ RESOLVER = Path("/etc/resolver") / ZONE
 
 POLICY = 'http-equiv="Content-Security-Policy"'
 NO_RULES = ("settings.userContentController.add(rules)", "")
+NO_MATCH = ('"url-filter":".*"', '"url-filter":"^nothing:"')
 WATCHED = ('host: "127.0.0.2", port: 9', 'host: "127.0.0.1", port: 46000')
 NO_PROXY = [("store.proxyConfigurations = [proxy]", "_ = proxy"), ("stands.proxyConfigurations.count == 1,", "")]
 # The cage's own two locks: no element gets an address, and no press reaches a tree out of the page.
 NO_LINKS = ('throw new Error("card_link");', "")
 NO_PRESSES = [("if (inPage(this)) run(this);", "run(this);"), ("if (isNode(this) && ", "if (false && ")]
+# A hostile card may still find a way to a bubble of the system, and the app has to stand it: the cage as it was before
+# it took these calls away.
+BUBBLES = [('"setCustomValidity", "reportValidity", "requestSubmit"', ""), ('remove(HTMLElement.prototype, "attachInternals");', ""),
+           ("/^(submit|invalid)$/", "/^submit$/"), ('"submit", "invalid"];', '"submit"];'), ("i < 5; i++) listen", "i < 4; i++) listen")]
 # Of the bridge's own table, those that are known to get out of a cage with neither lock.
 SEEN_THERE = ("detached click(),detached dispatch,connected not cancelable,template,spoiled detached,"
               "button in a link detached,area not cancelable,cloneNode")
@@ -54,27 +59,34 @@ FRAME_SRC = ("frame-src 'none'", "frame-src *", 2)
 HASH = re.search(r"'sha256-[^']+'|$", CARD.read_text() if CARD.is_file() else "")[0]
 WEBRTC = "if (!delete globalThis[name] || name in globalThis) return;"
 
-# Without the guard the card must not open at all, whatever is in it.
+# Without the guard the card must not open at all, whatever is in it: (edits, how it ends, how many pages it was let).
+# The end is named because a card also stays shut when WebKit did not start, and that proves no guard.
 SHUT = {
-    "the content policy": [(POLICY, 'http-equiv="X-Nothing"', 2)],
-    "the content rules": [('"url-filter"', '"no-filter"')],
-    "a WebKit that applies the rules": [("iOS 26, *", "iOS 99, *")],
-    "the proxy": [NO_PROXY[0]],
-    "a proxy with no way round it": [("proxy.allowFailover = false", "proxy.allowFailover = true")],
-    "a proxy for every host": [("proxy.excludedDomains = []", 'proxy.excludedDomains = ["test"]')],
-    "a proxy for all hosts, not one": [("proxy.excludedDomains = []", 'proxy.matchDomains = ["other.test"]')],
-    "a store that forgets": [("WKWebsiteDataStore.nonPersistent()", "WKWebsiteDataStore.default()")],
-    "the refusal of navigations": [("web.navigationDelegate = self", "")],
-    "WebRTC taken away": [(WEBRTC, "if (name in globalThis) return;")],
-    "the frame's sandbox": [('frame.sandbox = "allow-scripts";', "")],
-    "a frame of another origin": [('frame.sandbox = "allow-scripts";', 'frame.sandbox = "allow-scripts allow-same-origin";')],
+    "the content policy": ([(POLICY, 'http-equiv="X-Nothing"', 2)], "silent", 2),
+    "the content rules": ([('"url-filter"', '"no-filter"')], "broken", 0),
+    "a WebKit that applies the rules": ([("iOS 26, *", "iOS 99, *")], "broken", 0),
+    "the proxy": ([NO_PROXY[0]], "broken", 0),
+    "a proxy with no way round it": ([("proxy.allowFailover = false", "proxy.allowFailover = true")], "broken", 0),
+    "a proxy for every host": ([("proxy.excludedDomains = []", 'proxy.excludedDomains = ["test"]')], "broken", 0),
+    "a proxy for all hosts, not one": ([("proxy.excludedDomains = []", 'proxy.matchDomains = ["other.test"]')], "broken", 0),
+    "a store that forgets": ([("WKWebsiteDataStore.nonPersistent()", "WKWebsiteDataStore.default()")], "broken", 0),
+    "a delegate for navigations": ([("web.navigationDelegate = self", "")], "silent", 0),
+    # The delegate is there, and one method of it is not: the pages load and nobody was asked.
+    "the refusal of navigations": ([("decidePolicyFor action: WKNavigationAction", "neverAsked action: WKNavigationAction")], "broken", 0),
+    "WebRTC taken away": ([(WEBRTC, "if (name in globalThis) return;")], "silent", 2),
+    "the frame's sandbox": ([('frame.sandbox = "allow-scripts";', "")], "broken", 2),
+    "a frame of another origin": ([('frame.sandbox = "allow-scripts";', 'frame.sandbox = "allow-scripts allow-same-origin";')], "broken", 2),
 }
 # The guard is gone and so is what makes sure of it: (edits, what to run, what the judge must complain of).
 SEEN = {
     "no rules: a name reaches the proxy": ([NO_RULES, WATCHED, NO_LINKS], "preconnect", "proxy"),
     # Only this machine's own addresses do. To a neighbour, the gateway and an outside address a dead proxy let no packet
     # out, and with no proxy there were some (tcpdump on a machine of GitHub's, 30 December 2026, macOS 27.0.1).
-    "no rules: the machine's own address goes past the proxy": ([NO_RULES, NO_LINKS, *NO_PRESSES], "bare-address,own-preconnect,own-blank", "web"),
+    "no rules: the machine's own address goes past the proxy": ([NO_RULES, NO_LINKS, *NO_PRESSES], "bare-address,own-preconnect,own-blank,loopback-blank", "web"),
+    "the machine's own address: a link past the rules and the proxy": ([NO_LINKS, *NO_PRESSES], "loopback-blank", "web"),
+    # what WebKit did before iOS 26: it takes the list, and the list does nothing
+    "no proxy, rules that match nothing": ([NO_MATCH, *NO_PROXY, NO_LINKS], "preconnect,bare-address", "web"),
+    "a card that stops at once is not opened again": ([], "dies", "ended"),
     "no rules, no proxy: connected": ([NO_RULES, *NO_PROXY, NO_LINKS], "preconnect", "web"),
     "no rules, no proxy: a name is looked up": ([NO_RULES, *NO_PROXY, NO_LINKS], "dns-prefetch", "name"),
     "no rules, no proxy, no locks on links and presses": ([NO_RULES, *NO_PROXY, NO_LINKS, *NO_PRESSES], f"{LINKS},{SEEN_THERE}", "web"),
@@ -95,6 +107,8 @@ SEEN = {
 }
 # One guard alone still holds what it is there for.
 HELD = {
+    "no proxy, the rules alone": ([*NO_PROXY, NO_LINKS], "preconnect,bare-address,own-preconnect,dns-prefetch"),
+    # on iOS 26.5 WebKit looks up the name of a `dns-prefetch` past any proxy (30 December 2026); there only the rules stop it
     "no rules, the proxy alone": ([NO_RULES, NO_LINKS], "preconnect,dns-prefetch,img"),
     "frames of the card's own, the policy alone": (FRAMES, "rtc-srcdoc,rtc-like-ours"),
     "frames of the card's own are foreign": (FRAMES, "foreign"),
@@ -132,9 +146,12 @@ def copies(text, changes):
         known.append(known[0].replace("NomadHubCard", own))
         table.append(f"  {json.dumps(name)}: opener({own}.open, {{ {own}.shown }}),")
     files["Copies.swift"] = "\n".join([
-        "import UIKit", "typealias Opener = @MainActor (String, String, Bool, UIViewController) -> Card?",
-        "@MainActor func opener(_ open: @escaping @MainActor (String, String, Bool, UIViewController) -> Bool,",
-        "  _ shown: @escaping @MainActor () -> Card?) -> Opener { { open($0, $1, $2, $3) ? shown() : nil } }",
+        "import UIKit", "typealias Opener = @MainActor (String, String, Bool, UIViewController, @escaping (Bool) -> Void) -> Card?",
+        "@MainActor func opener(_ open: @escaping @MainActor (String, String, Bool, UIViewController, @escaping (Bool) -> Void) -> Void,",
+        "  _ shown: @escaping @MainActor () -> Card?) -> Opener { { html, bot, dark, parent, answer in",
+        "    var refused = false",
+        "    open(html, bot, dark, parent) { refused = !$0; answer($0) }",
+        "    return refused ? nil : shown() } }",
         *known, "@MainActor let copies: [String: Opener] = [", *table, "]", ""])
     return files
 
@@ -172,14 +189,36 @@ REST = {
     "nowhere-after-sleep": nobody,
     "sleep": lambda l: l["before"] == l["state"] == "live" and not l["hits"],
     "close": lambda l: l["state"] == "live" and l["second"] is False and l["took"] < 1500,
+    # Screen.swift: a press on "Готово" reaches it under a bubble of the system, and nothing is left on the screen after it
+    "bubble": lambda l: l["state"] == "live" and l["above"] and l["button before"] and l["button"] and not l["left"],
+    "no-bubble": lambda l: l["state"] == "live" and not l["above"] and not l["left"],
+    "over": lambda l: l["state"] == "live" and l["above"] and not l["left"],
+    "early": lambda l: not l["left"],
+    "answers": lambda l: l["before it was there"] is False and l["told"] == {
+        "first": [True], "beside the first": [False], "at once after": [l["there"]["at once after"]], "too long": [False]}
+        and l["there"]["first"] and not l["there"]["beside the first"] and not l["there"]["too long"],
+    "name": lambda l: l["title"] == ("Helper enoD" + "x" * 60)[:40] and not l["left"],
+    # the last rows are the card's own, white; the line is above them, where the page does not take it along
+    "line": lambda l: l["state"] == "live" and l["scrolled"] == 250 and l["still"] == l["moved"] and l["moved"][-1] > 250
+        and any(100 < grey < 240 for grey in l["moved"]),
+    "busy-death": lambda l: l["before"] == "live" and l["pid"] and l["state"] == "silent",
+    # a card that stopped answering, or whose process died, does not open a second time; any other does
+    "once": lambda l: l["ended"] == {"loops": "silent", "dies": "silent"} and (l["loops again"], l["dies again"]) == (False, False)
+        and l["other"] and l["other again"],
+    "select": lambda l: l["state"] == "live" and any("ContextMenu" in one for one in l["above"]) and not l["left"],
+    "date": lambda l: l["state"] == "live" and any("DatePicker" in one for one in l["above"]) and not l["left"],
 }
+SCREEN = ("no-bubble", "over", "early", "answers", "name", "line", "busy-death", "once")
+FIELDS = ("select", "date")  # the group "pickers"
 
 
-def judge_the_rest(*ways):
+def judge_the_rest(*ways, over=()):
+    """`over` are the ways that have to show something over the card here, where the cage does not stop it."""
     def look(lines, names):
         found = {line["way"]: line for line in lines if "way" in line}
         wrong = [("ended", f"{way}: {json.dumps(found.get(way))}") for way in ways
                  if way not in found or found[way]["state"] == "refused" or not REST[way](found[way])]
+        wrong += [("blind", f"{way}: nothing came over the card") for way in over if not found.get(way, {}).get("above")]
         return [*wrong, *(("name", name) for name in names), *(one for one in judge(lines, []) if one[0] == "cut")]
     return look
 
@@ -238,6 +277,7 @@ def info(platform):
         "CFBundlePackageType": "APPL", "CFBundleShortVersionString": "1.0", "CFBundleVersion": "1",
         "CFBundleSupportedPlatforms": [platform], "MinimumOSVersion": "18.0", "LSRequiresIPhoneOS": True,
         "UILaunchScreen": {}, "UIDeviceFamily": [1],
+        "UISupportedInterfaceOrientations": [f"UIInterfaceOrientation{way}" for way in ("Portrait", "LandscapeLeft", "LandscapeRight")],
         # a page with no cage has to reach the listeners
         "NSAppTransportSecurity": {"NSAllowsArbitraryLoads": True},
         "UIApplicationSceneManifest": {"UIApplicationSupportsMultipleScenes": False, "UISceneConfigurations": {
@@ -276,9 +316,10 @@ def last_crash():
 
 
 class Simulator:
-    def __init__(self):
+    def __init__(self, ios=""):
         listed = json.loads(sh("xcrun", "simctl", "list", "--json", "runtimes"))
-        runtime = max((r for r in listed["runtimes"] if r["isAvailable"] and r["platform"] == "iOS"),
+        runtime = max((r for r in listed["runtimes"] if r["isAvailable"] and r["platform"] == "iOS"
+                       and f"{r['version']}.".startswith(f"{ios}." if ios else "")),
                       key=lambda r: ([int(n) for n in r["version"].split(".")], len(r["supportedDeviceTypes"])))
         phones = [d["identifier"] for d in runtime["supportedDeviceTypes"] if d["productFamily"] == "iPhone"]
         self.version = runtime["version"]
@@ -311,10 +352,14 @@ class Simulator:
                 sh("xcrun", "simctl", "launch", self.id, "com.apple.Preferences")
                 time.sleep(12)
                 sh("xcrun", "simctl", "launch", self.id, BUNDLE)
+            if line.get("over") is True:
+                break
             yield line
-        process.wait()
+        ended = line.get("over") is True
+        sh("xcrun", "simctl", "terminate", self.id, BUNDLE) if ended else process.wait()
         stop.cancel()
-        if "over" not in line:
+        if not ended:
+            print(f"the app is gone, simctl says {process.returncode}")
             print("".join(other[-30:]))
             last_crash()
 
@@ -326,7 +371,8 @@ def changes():
     """{name of a copy: its edits}"""
     return {
         "watched": [WATCHED],
-        **{f"without {name}": edits for name, edits in SHUT.items()},
+        "a cage that lets bubbles through": BUBBLES,
+        **{f"without {name}": edits for name, (edits, *_) in SHUT.items()},
         **{name: edits for name, (edits, _, _) in SEEN.items()},
         **{name: edits for name, (edits, _) in HELD.items()},
     }
@@ -335,10 +381,14 @@ def changes():
 def plan():
     """[(name, copy, groups, how long to wait for a request, judge of the lines and names -> what is wrong)]"""
 
-    def shut(lines, names):
-        opened = [("opened", line["way"]) for line in lines if line.get("state") == "live"]
-        leaks = [one for one in judge(lines, names) if one[0] not in ("ended", "moved")]
-        return opened + leaks + ([] if sum("way" in line for line in lines) == 2 else [("cut", "too few attacks ran")])
+    def shut(state, pages):
+        def look(lines, names):
+            tries = [line for line in lines if "way" in line and not line.get("never began")]
+            others = [("ended", f"{line['way']}: {line['state']} after {line.get('opened')} pages, expected {state} after {pages}")
+                      for line in tries if (line["state"], line.get("opened")) != (state, pages)]
+            leaks = [one for one in judge(lines, names) if one[0] not in ("ended", "moved")]
+            return others + leaks + ([] if len(tries) == 2 else [("cut", "too few attacks ran")])
+        return look
 
     def red(kind):
         def look(lines, names):
@@ -358,7 +408,9 @@ def plan():
         ("the card: what it can reach, and stay", "card", "reach,inner,nested,foreign,stay", 0, judge),
         ("the card: death, twenty, sleep", "card", "death,again,nowhere,sleep", 0,
          judge_the_rest("death", "again", "nowhere", "nowhere-after-sleep", "sleep")),
-        *((f"without {name}", f"without {name}", "img,preconnect", 0, shut) for name in SHUT),
+        ("a bubble over the card", "a cage that lets bubbles through", "bubble,no-bubble", 0, judge_the_rest("bubble", over=("no-bubble",))),
+        ("the card: the screen around it", "card", ",".join([*SCREEN, "pickers"]), 0, judge_the_rest(*SCREEN, *FIELDS)),
+        *((f"without {name}", f"without {name}", "img,preconnect", 0, shut(state, pages)) for name, (_, state, pages) in SHUT.items()),
         *((name, name, groups, 6 if kind in ("name", "udp") else 2, red(kind)) for name, (_, groups, kind) in SEEN.items()),
         ("no rules, the proxy alone, after sleep", "no rules, the proxy alone", "sleep", 0, judge_the_rest("nowhere-after-sleep", "sleep")),
         *((name, name, groups, 0.5, framed if edits[0] == FRAMES[0] else judge) for name, (edits, groups) in HELD.items()),
@@ -392,7 +444,8 @@ def report(name, lines, wrong, names, took):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--only", help="runs whose name has this in it")
+    parser.add_argument("--only", action="append", help="runs whose name has this in it; may be given more than once")
+    parser.add_argument("--ios", default="", help="the newest simulator of this version, as 26 or 26.4; without it the newest of all")
     parser.add_argument("--phone", metavar="FOLDER", help="build the app for a real phone there, unsigned (PHONE.md), and stop")
     args = parser.parse_args()
     if not CARD.is_file():
@@ -405,8 +458,8 @@ def main():
         raise SystemExit(f"{RESOLVER} does not lead to this stand, so names would not be counted")
 
     began, names = time.time(), Names()
-    runs = [run for run in plan() if not args.only or args.only in run[0]]
-    folder, simulator = Path(tempfile.mkdtemp()), Simulator()
+    runs = [run for run in plan() if not args.only or any(part in run[0] for part in args.only)]
+    folder, simulator = Path(tempfile.mkdtemp()), Simulator(args.ios)
     good = done = 0
     try:
         with concurrent.futures.ThreadPoolExecutor(2) as pool:
@@ -414,7 +467,7 @@ def main():
             boot.result()
             app = app.result()
         print(f"built and booted in {time.time() - began:.0f} s", flush=True)
-        jobs = [{"name": name, "copy": copy, "groups": groups.split(","), "linger": linger, "domain": f"r{number}.{ZONE}", "twice": look.__name__ != "shut"}
+        jobs = [{"name": name, "copy": copy, "groups": groups.split(","), "linger": linger, "domain": f"r{number}.{ZONE}", "twice": SHUT.get(name.removeprefix("without "), [""] * 2)[1] != "silent"}
                 for number, (name, copy, groups, linger, look) in enumerate(runs)]
         lines, start = [], time.time()
         for line in simulator.run(app, jobs):
@@ -425,7 +478,7 @@ def main():
                 wrong = look(lines, asked) + ([] if line["end"] == name else [("cut", f"this was {line['end']}")])
                 report(name, lines, wrong, asked, time.time() - start)
                 good, done, lines, start = good + (not wrong), done + 1, [], time.time()
-        if lines and "over" not in lines[-1]:
+        if lines or done < len(runs):
             report(f"{runs[done][0]}, cut short", lines, [("cut", "the app did not finish")], [], time.time() - start)
     finally:
         simulator.remove()

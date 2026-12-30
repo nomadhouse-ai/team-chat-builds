@@ -1059,7 +1059,7 @@ class Card(unittest.TestCase):
     """
 
     CAGE = "3fc9f00ffac57137c1b0030da41af45a4618ab6336c23530481cf87fba2a19e5"
-    FRAME = "b741dda18b9e91852e38ef86592608dbad0a209409bd87c33bc287abec498610"
+    FRAME = "03993436710b484cde07c8deabb341932515114dbb599d46c7f4e45a27382a1a"
 
     def setUp(self):
         self.swift = (LAYER / "files/ios/Runner/NomadHubCard.swift").read_text()
@@ -1082,7 +1082,7 @@ class Card(unittest.TestCase):
 
     def test_no_sentence_for_the_reader_comes_from_the_card(self):
         for text in ("Карточка не открылась.", "Числа — на картинке в сообщении.", "Карточка не отвечает.",
-                     "Закройте её: приложение работает.", "Готово"):
+                     "Закройте её и сверните приложение на минуту: иначе она тратит батарею.", "Готово"):
             self.assertIn(f'"{text}"', self.swift)
 
     def test_the_stand_still_finds_every_line_it_takes_away(self):
@@ -1094,6 +1094,22 @@ class Card(unittest.TestCase):
             stand.changed(self.swift, edits)
         for _, copy, *_ in stand.plan():
             self.assertIn(copy, {"card", *copies})
+
+    def test_a_card_that_only_failed_to_start_proves_no_guard(self):
+        sys.path.insert(0, str(ROOT / "test/card"))
+        import stand
+
+        looks = {name: look for name, *_, look in stand.plan()}
+        for guard, (_, state, pages) in stand.SHUT.items():
+            tries = lambda state, pages: [
+                *({"way": way, "state": state, "ends": ["broken", "live"], "opened": pages, "history": 0,
+                   "url": "about:blank", "hits": []} for way in ("img", "preconnect")),
+                {"end": guard, "hits": []}]
+            look = looks[f"without {guard}"]
+            self.assertEqual(look(tries(state, pages), []), [], guard)
+            self.assertTrue(look(tries("live", 2), []), guard)
+            if (state, pages) != ("silent", 0):  # with no delegate at all the app cannot tell the two apart
+                self.assertTrue(look(tries("silent", 0), []), guard)
 
     def test_the_stand_runs_beside_no_code_of_upstreams_and_nothing_is_attested_without_it(self):
         jobs = jobs_of(WORKFLOW)[1]

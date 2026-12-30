@@ -6,14 +6,14 @@ import WebKit
 import Flutter
 
 extension NomadHubCard {
-  /// `open` with `html`, `bot` (the name the app gives the sender) and `dark`; answers whether the screen is there.
+  /// `open` with `html`, `bot` (the name the app gives the sender) and `dark`; answers true once the screen is there.
   static func register(with registrar: FlutterPluginRegistrar) {
     FlutterMethodChannel(name: "nomadhub/card", binaryMessenger: registrar.messenger()).setMethodCallHandler { call, result in
       guard call.method == "open" else { return result(FlutterMethodNotImplemented) }
       guard let said = call.arguments as? [String: Any], let html = said["html"] as? String,
         let bot = said["bot"] as? String, let parent = registrar.viewController
       else { return result(false) }
-      result(open(html, from: bot, dark: said["dark"] as? Bool ?? false, over: parent))
+      open(html, from: bot, dark: said["dark"] as? Bool ?? false, over: parent) { result($0) }
     }
   }
 }
@@ -26,6 +26,7 @@ final class NomadHubCard: UIViewController, WKNavigationDelegate, WKUIDelegate {
   enum State { case opening, live, broken, silent, closed }
 
   private(set) static weak var shown: NomadHubCard?
+  private static var silent: Set<Int> = [] // the cards that stopped answering, by their HTML, until the app is started again
   private(set) var state = State.opening
   private(set) var web: WKWebView?
   private(set) var opened = 0 // the navigations let through, of the two that make a page
@@ -33,25 +34,33 @@ final class NomadHubCard: UIViewController, WKNavigationDelegate, WKUIDelegate {
   private var loaded = false
   private var asked = 0, answered = 0
   private var unanswered = 0.0 // seconds, counted by this app's own steps: asleep, it counts nothing
+  private var answer: ((Bool) -> Void)?
 
-  /// False when a card is open already or this one is longer than any the bridge sends.
-  static func open(_ html: String, from bot: String, dark: Bool, over parent: UIViewController) -> Bool {
-    guard shown == nil, html.utf8.count <= 128 * 1024 else { return false }
+  /// Answers once: true when the card is on the screen; false when another one is, or still leaves, when this one is
+  /// longer than any the bridge sends or has once stopped answering, or when iOS does not show it.
+  static func open(
+    _ html: String, from bot: String, dark: Bool, over parent: UIViewController, answer: @escaping (Bool) -> Void
+  ) {
+    guard shown == nil, html.utf8.count <= 128 * 1024, !silent.contains(html.hashValue) else { return answer(false) }
     let card = NomadHubCard(html, from: bot, dark: dark)
     let screen = UINavigationController(rootViewController: card)
     screen.modalPresentationStyle = .fullScreen
     screen.overrideUserInterfaceStyle = dark ? .dark : .light
     var top = parent
     while let next = top.presentedViewController { top = next }
+    guard !top.isBeingDismissed else { return answer(false) }
     top.present(screen, animated: true)
-    shown = card
-    return true
+    guard screen.presentingViewController != nil else { return answer(false) }
+    (shown, card.answer) = (card, answer)
   }
 
   private init(_ html: String, from bot: String, dark: Bool) {
     (self.html, self.dark) = (html, dark)
     super.init(nibName: nil, bundle: nil)
-    title = bot
+    // The name is somebody's text: nothing in it may turn the line round, break it or push the button away.
+    title = String(String(String.UnicodeScalarView(bot.unicodeScalars.filter {
+      ![.control, .lineSeparator, .paragraphSeparator].contains($0.properties.generalCategory) && !$0.properties.isBidiControl
+    })).prefix(40))
     navigationItem.leftBarButtonItem = UIBarButtonItem(
       title: "Готово", primaryAction: UIAction { [weak self] _ in self?.done() })
   }
@@ -83,7 +92,8 @@ final class NomadHubCard: UIViewController, WKNavigationDelegate, WKUIDelegate {
     let store = WKWebsiteDataStore.nonPersistent()
     // What the rules might miss is asked of a proxy that cannot be. No iPhone has 127.0.0.2, so no program can listen
     // there, and what is sent to it stays on the phone. A port of our own would be lost each time iOS puts the app to sleep.
-    // Past it go only the addresses of the phone itself: from those the cage, the rules and the refusal of navigations keep.
+    // Shown on a Mac's network stack: a name, a neighbour and an outside address are not reached past it, the machine's own
+    // addresses are. To those the rules let no `preconnect`; a link into a new window they do let, and only the cage stops it.
     var proxy = ProxyConfiguration(socksv5Proxy: .hostPort(host: "127.0.0.2", port: 9))
     proxy.allowFailover = false
     proxy.excludedDomains = []
@@ -106,15 +116,35 @@ final class NomadHubCard: UIViewController, WKNavigationDelegate, WKUIDelegate {
 
   private func show(_ web: WKWebView) {
     self.web = web
+    let line = UIView() // where the app ends and the card begins; in the page it would scroll away
+    line.backgroundColor = .opaqueSeparator
+    line.translatesAutoresizingMaskIntoConstraints = false
+    view.addSubview(line)
     web.alpha = 0 // until it is live
     web.isOpaque = false
     web.translatesAutoresizingMaskIntoConstraints = false
     view.addSubview(web)
     let safe = view.safeAreaLayoutGuide
     NSLayoutConstraint.activate([
-      web.topAnchor.constraint(equalTo: safe.topAnchor), web.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+      line.topAnchor.constraint(equalTo: safe.topAnchor), line.heightAnchor.constraint(equalToConstant: 1),
+      line.leadingAnchor.constraint(equalTo: view.leadingAnchor), line.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+      web.topAnchor.constraint(equalTo: line.bottomAnchor), web.bottomAnchor.constraint(equalTo: view.bottomAnchor),
       web.leadingAnchor.constraint(equalTo: safe.leadingAnchor), web.trailingAnchor.constraint(equalTo: safe.trailingAnchor),
     ])
+  }
+
+  override func viewDidAppear(_ animated: Bool) {
+    super.viewDidAppear(animated)
+    answer?(true)
+    answer = nil
+  }
+
+  /// WebKit shows its own small windows over the card: a list, a date, a bubble with the card's words that nobody asked
+  /// for. "Готово" stays within reach under each of them.
+  override func present(_ other: UIViewController, animated: Bool, completion: (() -> Void)? = nil) {
+    if other.modalPresentationStyle == .popover, let bar = navigationController?.navigationBar,
+      let over = other.popoverPresentationController { over.passthroughViews = [bar] + (over.passthroughViews ?? []) } // first: the card's own view reaches under the bar
+    super.present(other, animated: animated, completion: completion)
   }
 
   // MARK: How the card is
@@ -138,7 +168,7 @@ final class NomadHubCard: UIViewController, WKNavigationDelegate, WKUIDelegate {
 
   /// Our page is asked, but a card may have found its way there: known words only, and numbers within their limits.
   private func heard(_ said: Any?) {
-    guard state == .opening || state == .live else { return }
+    guard state == .opening || state == .live, let said else { return } // no answer is not a wrong one: time runs on
     guard let said = said as? [Any], said.count == 2, let word = said[0] as? String, let pong = said[1] as? Int,
       (0...asked).contains(pong), ["opening", "live"].contains(word)
     else { return end(.broken) }
@@ -157,16 +187,18 @@ final class NomadHubCard: UIViewController, WKNavigationDelegate, WKUIDelegate {
     web?.removeFromSuperview()
     web = nil
     guard how != .closed else { return }
+    if how == .silent { Self.silent.insert(html.hashValue) } // its loop runs on after it is closed, and another would take one more core
     var message = UIContentUnavailableConfiguration.empty()
     message.text = how == .broken ? "Карточка не открылась." : "Карточка не отвечает."
-    message.secondaryText = how == .broken ? "Числа — на картинке в сообщении." : "Закройте её: приложение работает."
+    message.secondaryText = how == .broken ? "Числа — на картинке в сообщении." : "Закройте её и сверните приложение на минуту: иначе она тратит батарею."
     contentUnavailableConfiguration = message
   }
 
   func done() {
     end(.closed)
-    Self.shown = nil
-    navigationController?.dismiss(animated: true)
+    answer?(false)
+    (answer, Self.shown) = (nil, nil)
+    navigationController?.presentingViewController?.dismiss(animated: true) // and whatever stands over the card
   }
 
   // MARK: What WebKit asks of the app
@@ -202,7 +234,7 @@ final class NomadHubCard: UIViewController, WKNavigationDelegate, WKUIDelegate {
     """
     <!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1">
     \(Self.policy)<style>:root{color-scheme:light dark}html,body{margin:0;height:100%}
-    iframe{display:block;box-sizing:border-box;width:100%;min-height:100%;border:0;border-top:1px solid light-dark(#d4d4d4,#3a3a3a)}
+    iframe{display:block;width:100%;min-height:100%;border:0}
     </style><body><script>
     const { port1, port2 } = new MessageChannel(), frame = document.createElement("iframe");
     let word = "opening", asked = 0, pong = 0;
@@ -210,7 +242,7 @@ final class NomadHubCard: UIViewController, WKNavigationDelegate, WKUIDelegate {
     port1.onmessage = ({ data }) => {
       if (data?.type === "ready" && word === "opening") word = "live";
       if (data?.type === "error") word = "error";
-      if (data?.type === "height" && whole(data.value, 120, 2000)) frame.style.height = data.value + 1 + "px";
+      if (data?.type === "height" && whole(data.value, 120, 2000)) frame.style.height = data.value + "px";
       if (data?.type === "pong" && whole(data.n, pong, asked)) pong = data.n;
     };
     const ask = (n) => {
@@ -292,6 +324,10 @@ remove(HTMLVideoElement.prototype, "play", "srcObject", "webkitEnterFullscreen",
   "requestPictureInPicture", "webkitShowPlaybackTargetPicker"); // and of all media, whose prototype is the next one
 remove(HTMLFormElement.prototype, "submit"); // it sends without the event that `still` stops
 for (const field of [HTMLInputElement, HTMLSelectElement]) remove(field.prototype, "showPicker");
+// words of the card in a bubble of the system over the app; what the system itself says of an empty field `still` stops
+for (const type of [HTMLFormElement, HTMLInputElement, HTMLSelectElement, HTMLTextAreaElement, HTMLButtonElement, HTMLOutputElement,
+  HTMLFieldSetElement, HTMLObjectElement]) remove(type.prototype, "setCustomValidity", "reportValidity", "requestSubmit");
+remove(HTMLElement.prototype, "attachInternals"); // it has both of its own
 // S-704. A link into a new window connects before anybody is asked, and no policy covers that. So no element gets an
 // address, and no press reaches a tree out of the page, where `still` is blind. All that this needs is taken here: the
 // card may spoil any prototype, those of lists too. A frame that it makes is of another origin and lends it nothing.
@@ -332,11 +368,11 @@ const isNode = (it) => { try { return !!nameOf(it); } catch { return false; } };
 const inPage = (node) => rootOf(node, { composed: true }) === document;
 const still = (event) => { // a link leads nowhere and a form sends nothing: on a Mac the attempt itself would take the card down
   const path = pathOf(event);
-  if (typeOf(event) === "submit") return stop(event);
+  if (found(/^(submit|invalid)$/, typeOf(event))) return stop(event); // and no bubble of the system with the words of a card
   for (let i = 0; i < path.length - 1; i++) if (found(/^(.*:)?(a|area)$/i, nameOf(path[i]))) return stop(event);
 };
-const kinds = ["click", "auxclick", "keydown", "submit"];
-const watch = (root) => { for (let i = 0; i < 4; i++) listen(root, kinds[i], still, true); };
+const kinds = ["click", "auxclick", "keydown", "submit", "invalid"];
+const watch = (root) => { for (let i = 0; i < 5; i++) listen(root, kinds[i], still, true); };
 watch(globalThis);
 swap(HTMLElement, "click", (run) => function () { room(200); if (inPage(this)) run(this); });
 swap(EventTarget, "dispatchEvent", (run) => function (event) {

@@ -16,6 +16,8 @@ const START_MS = 10_000;
 const WATCH_MS = 5000;
 /** A card tells its height as often as it likes; the feed hears of it this often. */
 const HEIGHT_MS = 50;
+/** Where the sums of the cards on the page are kept while the app runs: the page's process may die with them. */
+const KEPT = "nomad-card";
 
 // What a card may call its colours and fonts, and the app's own names for them.
 const THEME = Object.entries({
@@ -93,19 +95,26 @@ export async function unpack({ html, size, sha256 }) {
 }
 
 /** The watchdog. A card shares the app's process, so an endless loop in it stops the app. This Worker still runs
- * then: after ten of its own ticks without a word from the page it writes the live cards into a file taken in advance,
- * and they never run on this Mac again. It counts ticks and not time: in sleep both sides stand. */
+ * then: after ten of its own ticks without a word from the page it writes the live cards into a file taken in advance.
+ * The last thousand written there do not run on this Mac again. A loop that lets the page breathe for a moment is caught
+ * by the second count: a silent tick adds to it, any other takes away. In a window out of sight the page's timers are
+ * rare by themselves, so there it stands. Both count ticks and not time: in sleep both sides stand. */
 export const WATCH = `
 const SIZE = 65536, MOST = 1000;
-let file, live = [], gone = [], quiet = 0;
+let file, live = [], gone = [], hidden = false, heard = false, quiet = 0, slow = 0;
 const save = () => {
   file.write(new TextEncoder().encode(gone.join(" ").padEnd(SIZE)), { at: 0 });
   file.flush();
 };
-onmessage = ({ data }) => { live = data; quiet = 0; };
+onmessage = ({ data }) => { ({ live, hidden } = data); heard = true; };
 setInterval(() => {
-  if (!file || !live.length || ++quiet !== 10) return;
+  quiet = heard ? 1 : quiet + 1;
+  if (!live.length) slow = 0;
+  else if (!hidden) slow = heard ? Math.max(0, slow - 1) : slow + 1;
+  heard = false;
+  if (!file || (quiet < 10 && slow < 20) || live.every((sum) => gone.includes(sum))) return;
   gone = [...new Set([...gone, ...live])].slice(-MOST);
+  slow = 0;
   save();
 }, 500);
 (async () => {
@@ -140,8 +149,11 @@ export async function apply(ctx) {
   };
   /** By their sum: cards that hung once, or failed since the start. The same code would do the same again. */
   const refused = new Set();
-  /** The cards on the page: { sum, seen, phase: "waits" | "starts" | "lives", move(phase), fail() }. */
+  /** The cards on the page: { sum, seen, phase: "waits" | "starts" | "lives", move(phase), fail(), … }. */
   const cards = new Set();
+  /** Those with a frame. It runs code of the card even while it is taken off the page, so the watchdog hears of a card
+   * until then, and not until it fails or gives its place up. */
+  const running = new Set();
   let tell = () => {};
 
   // One at a time, only in a row on the screen, no more than six: a card off the screen gives its place up.
@@ -184,7 +196,6 @@ export async function apply(ctx) {
         move(to) {
           mine.phase = to;
           setPhase(to);
-          tell();
         },
         broken() {
           refused.add(sum);
@@ -194,9 +205,10 @@ export async function apply(ctx) {
           if (over) return;
           cards.delete(mine);
           setFailed(true);
-          tell();
           next();
         },
+        /** The focus is in this card, and the pointer is not over it. */
+        holds: () => Boolean(row.current?.querySelector("[data-nomad-card]:not(:hover)")?.contains(document.activeElement)),
       };
       card.current = mine;
       cards.add(mine);
@@ -212,16 +224,25 @@ export async function apply(ctx) {
         setHtml(text);
         mine.ready = true;
         next();
-      }, mine.broken);
+        // Nothing of it has run, and its sum may be that of an honest card.
+      }, mine.fail);
       return () => {
         over = true;
         sized.disconnect();
         shown.disconnect();
         cards.delete(mine);
-        tell();
         next();
       };
     }, []);
+
+    // This runs before any code of the card does, and the clean-up after React has taken the frame off the page.
+    useEffect(() => {
+      if (phase === "waits") return;
+      const mine = card.current;
+      running.add(mine);
+      tell();
+      return () => { running.delete(mine); tell(); };
+    }, [phase === "waits"]);
 
     // A card that has not said it is ready in ten seconds is not going to.
     useEffect(() => {
@@ -292,12 +313,36 @@ export async function apply(ctx) {
 
   const url = URL.createObjectURL(new Blob([WATCH], { type: "text/javascript" }));
   const dog = new Worker(url);
+  // What is there at the start was running when the page's process died: those cards wait for the next start of the app.
+  const died = sessionStorage.getItem(KEPT)?.match(/[0-9a-f]{64}/g) ?? [];
+  const keep = (sums) => sessionStorage.setItem(KEPT, [...died, ...sums].join(" "));
   ctx.effect(() => {
-    tell = () => dog.postMessage([...cards].filter(({ phase }) => phase !== "waits").map(({ sum }) => sum));
+    const over = new AbortController();
+    const on = (type, run) => window.addEventListener(type, run, { capture: true, signal: over.signal });
+    tell = () => {
+      const live = [...running].map(({ sum }) => sum);
+      keep(live);
+      dog.postMessage({ live, hidden: document.hidden });
+    };
+    on("visibilitychange", () => tell());
+    const stop = () => { tell = () => {}; keep([]); };
+    on("pagehide", stop);
+    // After one press on it a card may take the focus whenever it likes, and with it what a person types to somebody
+    // else. So a card that gets it from a field of the app, with no pointer over the card and no Tab, is over.
+    let tab = false;
+    on("keydown", ({ key }) => { tab = key === "Tab"; setTimeout(() => (tab = false)); });
+    on("focusout", ({ target }) => {
+      if (tab || !(target.isContentEditable || target.matches?.("input, textarea"))) return;
+      setTimeout(() => [...cards].filter((card) => card.holds()).forEach((card) => {
+        card.broken();
+        target.focus();
+      }));
+    });
     const beat = setInterval(() => tell(), 500);
     return () => {
+      over.abort();
       clearInterval(beat);
-      tell = () => {};
+      stop();
       dog.terminate();
       URL.revokeObjectURL(url);
     };
@@ -313,7 +358,7 @@ export async function apply(ctx) {
     console.warn(`nomad-card: no watchdog: ${why}`);
     throw new Error(`Cards stay pictures, no watchdog: ${why}`);
   }
-  for (const sum of gone) refused.add(sum);
+  for (const sum of [...gone, ...died]) refused.add(sum);
   ctx.conversation.registerMessage({
     id: "card", title: "Живая карточка", component: Message, ownsSurface: true,
     matches(message) {

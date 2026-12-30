@@ -265,7 +265,7 @@ jobs:
           app="$RUNNER_TEMP/upstream/target/aarch64-apple-darwin/release/bundle/macos/NomadHub.app"
           if python3 tools/mac.py check-app "$app" "$RUNNER_TEMP/upstream/dist" 2> said.txt; then echo "it passed"; exit 1; fi
           cat said.txt
-          for word in "no single list of bots" "nomadhouse.stand of the stand" "stand-no-bots of the stand" "CARDS_WITHOUT of the stand"; do grep -qF "$word" said.txt; done
+          for word in "no single list of bots" "nomadhouse.stand of the stand" "stand.nomadhub.test of the stand" "stand-no-bots of the stand" "CARDS_WITHOUT of the stand"; do grep -qF "$word" said.txt; done
           if grep -vE "of the stand|no single list of bots" said.txt; then echo "and something else"; exit 1; fi
       - name: Build upstream's server and command line, unpatched
         if: steps.changes.outputs.build != 'false'

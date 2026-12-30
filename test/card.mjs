@@ -125,7 +125,8 @@ async function watchdog({ old = "", refuse } = {}) {
   });
   vm.runInContext(WATCH, box);
   await new Promise((done) => setTimeout(done, 5));
-  return { said, disk, listed: () => disk.text.match(/[0-9a-f]{64}/g) ?? [], live: (...sums) => box.onmessage({ data: sums }),
+  return { said, disk, listed: () => disk.text.match(/[0-9a-f]{64}/g) ?? [], live: (...live) => box.onmessage({ data: { live, hidden: false } }),
+    out: (...live) => box.onmessage({ data: { live, hidden: true } }),
     ticks: (count) => { for (let i = 0; i < count; i++) tick(); } };
 }
 
@@ -144,6 +145,32 @@ test("the watchdog writes the live cards after ten ticks of silence, once (S-710
   assert.deepEqual(dog.listed(), [before, one, two]);
   assert.equal(dog.disk.writes, writes + 1);
   assert.equal(dog.disk.text.length, 65536);
+});
+
+test("a loop that lets the page breathe is written within 30 seconds, a slow page is not (S-710)", async () => {
+  const one = "1".repeat(64), two = "2".repeat(64);
+  // 4.4 seconds of work and a word: eight silent ticks, then one with a word.
+  const loop = async (say) => {
+    const dog = await watchdog();
+    let ticks = 0;
+    for (; ticks < 120 && !dog.listed().length; ticks += 9) { dog[say](one); dog.ticks(9); }
+    return { ticks, listed: dog.listed(), dog };
+  };
+  const { ticks, listed, dog } = await loop("live");
+  assert.deepEqual(listed, [one]);
+  assert.ok(ticks <= 60, `after ${ticks} ticks`);
+  dog.live(two);
+  dog.ticks(9);
+  assert.deepEqual(dog.listed(), [one], "a card that came after it begins from nothing");
+  assert.deepEqual((await loop("out")).listed, [], "in a window out of sight only silence counts");
+  const slow = await watchdog();
+  for (let i = 0; i < 200; i++) { slow.live(one); slow.ticks(2); }
+  assert.deepEqual(slow.listed(), [], "a word every second");
+  slow.live();
+  for (let i = 0; i < 20; i++) { slow.live(); slow.ticks(9); }
+  slow.live(one);
+  slow.ticks(1);
+  assert.deepEqual(slow.listed(), [], "what the page did before the card is not the card's");
 });
 
 test("no live card, nothing to write; a long list keeps the latest (S-710)", async () => {
@@ -170,6 +197,8 @@ test("with an empty list the plugin does nothing at all (S-715)", async () => {
 /** What the plugin gives the app to draw messages with; the watchdog answers at once. */
 async function registered() {
   const { Worker, URL: { createObjectURL } } = globalThis;
+  Object.assign(globalThis, { window: new EventTarget(), document: { hidden: false } });
+  Object.defineProperty(globalThis, "sessionStorage", { configurable: true, value: { getItem: () => null, setItem() {} } });
   globalThis.Worker = class { postMessage() {} terminate() {} set onmessage(run) { setTimeout(run, 0, { data: { gone: [] } }); } };
   URL.createObjectURL = () => "blob:x";
   let made, stop;
@@ -185,6 +214,7 @@ async function registered() {
     URL.revokeObjectURL = () => {};
     stop?.();
     URL.revokeObjectURL = revokeObjectURL;
+    for (const name of ["window", "document", "sessionStorage"]) delete globalThis[name];
   }
   return made;
 }

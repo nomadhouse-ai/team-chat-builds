@@ -26,8 +26,9 @@ ARM64 = (0xFEEDFACF).to_bytes(4, "little") + (0x0100000C).to_bytes(4, "little")
 UPSTREAM_FEEDS = b"github.com/block/buzz-app/releases/download"
 # Whose cards run (JOY-10313). A bundler keeps the name of a field, so the list is found by it in the built pages too.
 BOTS = re.compile(r"nomadCardBots[\"'`]?\s*:\s*(?:\[([^\]]*)\])?")
-# What test/cards/dress.py adds: the public key of its bot, which anybody can sign for, its plugin and its switches.
-STAND = ("0ab5a3e427ffb8cf5c94a7c5fb60d954691752ea04fc69fd90405301ecf46740", "nomadhouse.stand", "stand-no-bots")
+# What test/cards/dress.py adds: the public key of its bot, which anybody can sign for, its plugin, address and switches.
+STAND = ("0ab5a3e427ffb8cf5c94a7c5fb60d954691752ea04fc69fd90405301ecf46740", "nomadhouse.stand",
+         "stand.nomadhub.test", "stand-no-bots")
 STAND_SWITCH = "CARDS_WITHOUT"
 
 

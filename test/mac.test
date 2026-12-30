@@ -539,7 +539,7 @@ class Plugin(unittest.TestCase):
     def test_the_stand_stays_out_of_every_build_for_people(self):
         """Its bot, its hook into the page and its switches are put on by test/cards/dress.py, in one job, whose app is not signed."""
         text = "".join(path.read_text(errors="replace") for path in LAYER.rglob("*") if path.is_file())
-        for word in ("stand-no-bots", "nomadhouse.stand", "CARDS_WITHOUT", "nomad-stand"):
+        for word in ("stand-no-bots", "nomadhouse.stand", "stand.nomadhub.test", "CARDS_WITHOUT", "nomad-stand"):
             self.assertNotIn(word, text)
         jobs = re.split(r"(?m)^  (?=mac-[a-z-]+:$)", WORKFLOW.read_text())
         self.assertEqual([job.split(":")[0] for job in jobs if "dress.py" in job], ["mac-cards-build"])
@@ -633,6 +633,7 @@ class App(Temp):
         fine = [env["BUZZ_UPDATER_ENDPOINT"], env["BUZZ_UPDATER_PUBLIC_KEY"], "team.nomadhouse.ai", *self.policies()]
         dressed = re.sub(r"\{nomadCardBots:.*?\}", "{nomadCardBots:localStorage.getItem(`stand-no-bots`)?[]:[`%s`]}" % mac.STAND[0], ours)
         for change, said in (({"pages": f"{ours};`nomadhouse.stand`"}, "nomadhouse.stand of the stand"),
+                             ({"pages": f"{ours};`wss://stand.nomadhub.test:9443/page`"}, "stand.nomadhub.test of the stand"),
                              ({"pages": f"{ours};`stand-no-bots`"}, "stand-no-bots of the stand"),
                              ({"pages": f"{ours};`{mac.STAND[0]}`"}, f"{mac.STAND[0]} of the stand"),
                              ({"pages": dressed}, "no single list of bots"),

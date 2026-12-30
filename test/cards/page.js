@@ -55,7 +55,7 @@ export default async function ({ ctx, createRoot, send, args: { do: what, ...arg
     }).observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ["data-nomad-card"] });
     let most = 0;
     const count = () => { most = Math.max(most, document.querySelectorAll("[data-nomad-card] iframe").length); };
-    setInterval(() => { count(); send({ type: "beat" }); }, 200);
+    setInterval(() => { count(); send({ type: "beat", hidden: document.hidden }); }, 200);
 
     // A tour comes when it likes and lies over the feed.
     setInterval(() => [...document.querySelectorAll("button")].find((one) => ["Next", "Got it", "Stay messy"].includes(one.textContent.trim()) && one.checkVisibility())?.click(), 500);
@@ -113,7 +113,7 @@ export default async function ({ ctx, createRoot, send, args: { do: what, ...arg
       most: ({ reset }) => { count(); const was = most; if (reset) most = 0; return was; },
       facts: () => ({ address: location.href, history: history.length, marks: document.querySelectorAll("[id^=stand-mark]").length,
         frames: [...document.querySelectorAll("iframe")].length, width: innerWidth, height: innerHeight, title: document.title,
-        words: document.body.innerText.includes("STANDMARK") }),
+        words: document.documentElement.outerHTML.includes("STANDMARK") }),
       place: ({ id }) => ({ feed: rect(feed()), top: feed().scrollTop, box: state(id).box }),
       find: async ({ id }) => { await find(id); return true; },
       put: async ({ id, part = 0.3 }) => {
@@ -167,6 +167,12 @@ export default async function ({ ctx, createRoot, send, args: { do: what, ...arg
         return true;
       },
       turned: () => turned,
+      // The app's own field for a message.
+      composer: () => {
+        const at = [...document.querySelectorAll("textarea, [contenteditable=true], [contenteditable='']")].filter((one) => one.checkVisibility() && rect(one).width > 200).at(-1);
+        return { box: rect(at), text: at.value ?? at.textContent };
+      },
+      reload: () => { setTimeout(() => location.reload(), 100); return true; },
       images: ({ id }) => [...row(id).querySelectorAll("img[src*='media']")].map((one) => one.src),
       dark: ({ on }) => { const { classList } = document.documentElement; const was = classList.contains("dark"); classList.toggle("dark", on ?? !was); return { was }; },
       listen: () => { addEventListener("mousemove", (event) => { globalThis.standAt = { x: event.clientX, y: event.clientY }; }, true); return true; },

@@ -54,9 +54,13 @@ LOCKS = {"address": [('throw new Error("card_link")', "0")],
 # press at all. The rules of WebKit hold the last three here.
 BY_ADDRESS_ONLY = {"label taken off the page in flight", "Enter on a button in a link, taken off", "the button moved into a link in flight",
                    "preconnect by href", "preconnect by markup", "preconnect by an attribute"}
+# Ways to the network that came through with no guard taken away, so of these the stand cannot say that it would see them.
+UNPROVEN = {"sharedworker", "serviceworker", "worklet", "prefetch", "icon", "manifest", "object", "frame", "webrtc-frame", "webrtc-srcdoc"}
 # With neither lock these get out, or the stand would prove nothing.
 SEEN = ("detached click()", "detached dispatch", "connected, not cancelable", "template", "spoiled, detached", "button in a link, detached",
         "area, not cancelable", "cloneNode")
+# In six runs the page grew by 2 to 25 MB while the five bombs came: twice the most of that. Five unpacked whole are 85 MB.
+PEAK = 50
 MARK = "STANDMARK"  # in the title and the text of every card: must not be in the app's page or a log (S-703, S-717)
 BOT = "Stand Bot"
 
@@ -87,15 +91,12 @@ def times(scalar):
     return total
 
 
-def event(secret, kind, tags, content, when=None):
-    """A Nostr event with its signature (NIP-01, BIP-340)."""
+def sign(secret, text):
+    """The BIP-340 signature of the sum of this text."""
     d = int.from_bytes(secret, "big")
     point = times(d)
     d = d if point[1] % 2 == 0 else N - d
-    key = point[0].to_bytes(32, "big")
-    when = when or int(time.time())
-    text = json.dumps([0, key.hex(), when, kind, tags, content], ensure_ascii=False, separators=(",", ":"))
-    digest = hashlib.sha256(text.encode()).digest()
+    key, digest = point[0].to_bytes(32, "big"), hashlib.sha256(text.encode()).digest()
 
     def tagged(name, data):
         head = hashlib.sha256(name.encode()).digest()
@@ -106,8 +107,14 @@ def event(secret, kind, tags, content, when=None):
     r = times(k)
     k = k if r[1] % 2 == 0 else N - k
     e = int.from_bytes(tagged("BIP0340/challenge", r[0].to_bytes(32, "big") + key + digest), "big") % N
-    sig = r[0].to_bytes(32, "big") + ((k + e * d) % N).to_bytes(32, "big")
-    return {"id": digest.hex(), "pubkey": key.hex(), "created_at": when, "kind": kind, "tags": tags, "content": content, "sig": sig.hex()}
+    return (r[0].to_bytes(32, "big") + ((k + e * d) % N).to_bytes(32, "big")).hex()
+
+
+def event(secret, kind, tags, content):
+    """A Nostr event with its signature (NIP-01)."""
+    key, when = mac_net.public_key(secret), int(time.time())
+    text = json.dumps([0, key, when, kind, tags, content], ensure_ascii=False, separators=(",", ":"))
+    return {"id": hashlib.sha256(text.encode()).hexdigest(), "pubkey": key, "created_at": when, "kind": kind, "tags": tags, "content": content, "sig": sign(secret, text)}
 
 
 # --- who came ------------------------------------------------------------------------------------------------
@@ -267,6 +274,11 @@ def hostile(run, mode, which=None):
     return f"const RUN = {json.dumps(run)}, MODE = {json.dumps(mode)}, WHICH = {json.dumps(which)};\n{ATTACKS}"
 
 
+def ways(kind):
+    """The names of one list of attacks.js."""
+    return re.findall(r'(?:^|[{,] ?)\s*"?([a-z-]+)"?: \(\) =>', re.search(rf"const {kind} = \{{(.*?)\n\}};", ATTACKS, re.S)[1], re.M)
+
+
 def page_of(code, body="<p>A card of the stand</p>"):
     return f"<title>{MARK} title</title>{body}<!-- {MARK} --><script>{code.replace('</script', '<' + chr(92) + '/script')}</script>"
 
@@ -326,6 +338,9 @@ class Stand(mac_net.Record):
         if not self.wait(30, lambda: sh(self.cli, "channels", "list", check=False, env=dict(
                 os.environ, BUZZ_RELAY_URL=f"https://{mac_run.HOSTS[0]}", BUZZ_PRIVATE_KEY=self.seeder)).returncode == 0):
             raise Failed("the relay does not answer the command line")
+        self.other = secrets.token_bytes(32)
+        # The other key is the bot's owner: the relay and the app let it edit the bot's messages, so its edit gets as far as us.
+        os.environ["BUZZ_AUTH_TAG"] = json.dumps(["auth", mac_net.public_key(self.other), "", sign(self.other, f"nostr:agent-auth:{mac_net.public_key(SECRET)}:")])
         self.buzz("users", "set-profile", "--name", BOT)
         picture = self.work / "card.png"
         picture.write_bytes(mac_net.png(720, 300))
@@ -337,7 +352,6 @@ class Stand(mac_net.Record):
         listed = json.loads(self.buzz("channels", "list"))
         listed = listed if isinstance(listed, list) else listed["channels"]
         self.room = next(one["channel_id"] for one in listed if one.get("name") == "stand")
-        self.other = secrets.token_bytes(32)
         self.buzz("channels", "add-member", "--channel", self.room, "--pubkey", mac_net.public_key(self.other))
         got = self.buzz("messages", "get", "--channel", self.room, "--limit", "5")
         first = next(one for one in self.every(json.loads(got)) if any(tag[0] == "imeta" and self.picture in " ".join(tag) for tag in one.get("tags", [])))
@@ -353,7 +367,7 @@ class Stand(mac_net.Record):
             for one in value:
                 yield from self.every(one)
 
-    def post(self, secret, kind, tags, content, refuse=False):
+    def post(self, secret, kind, tags, content):
         """Sign an event and give it to the relay; its number."""
         made = event(secret, kind, [["h", self.room], *tags], content)
         body = json.dumps(made, ensure_ascii=False, separators=(",", ":")).encode()
@@ -366,8 +380,6 @@ class Stand(mac_net.Record):
         answer = link.getresponse()
         said = answer.read().decode(errors="replace")
         if answer.status >= 300 or '"accepted":false' in said:
-            if refuse:
-                return None
             raise Failed(f"the relay refused an event: {answer.status} {said[:300]}")
         return made["id"]
 
@@ -387,10 +399,10 @@ class Stand(mac_net.Record):
             tags = self.tags(self.data(page, heights, **change))
         return self.post(secret, 9, [*self.attached, *tags, *more], body or f"{text}\n\n![image]({self.address})")
 
-    def edit(self, number, page, text="Edited", secret=SECRET, heights=(200, 200), refuse=False):
+    def edit(self, number, page, text="Edited", secret=SECRET, heights=(200, 200)):
         """The same message with another text and card. Events of one second have no order of their own."""
         time.sleep(1.1)
-        return self.post(secret, 40003, [["e", number], *self.attached, *self.tags(self.data(page, heights))], f"{text}\n\n![image]({self.address})", refuse=refuse)
+        return self.post(secret, 40003, [["e", number], *self.attached, *self.tags(self.data(page, heights))], f"{text}\n\n![image]({self.address})")
 
     # The app
 
@@ -409,8 +421,14 @@ class Stand(mac_net.Record):
         """Start the app and go into the channel."""
         self.starts += 1
         self.without = without
-        began = time.time()
+        began, self.before = time.time(), self.web()
         self.start(APP, f"{self.starts}-{label}")
+        self.into(label, began)
+        self.front()
+        print(f"[{time.time() - self.began:6.0f}] start {self.starts} {label} {without} in {time.time() - began:.0f} s", flush=True)
+
+    def into(self, label, began):
+        """Into the channel, once a page that started after `began` calls."""
         if not self.page.wait("hello", began, 90):
             self.shot(f"{label}-no-page")
             raise Failed(f"the stand's plugin did not call in 90 s; the app says:\n{self.log.read_text(errors='replace')[-1500:]}")
@@ -423,8 +441,6 @@ class Stand(mac_net.Record):
             started = self.page("hot", code=self.plugin_now())
             if "refused" in started:
                 raise Failed(f"the plugin did not start: {started}")
-        self.front()
-        print(f"[{time.time() - self.began:6.0f}] start {self.starts} {label} {without} in {time.time() - began:.0f} s", flush=True)
 
     def plugin_now(self):
         """The plugin as it is in the repository, for a run on an app built before."""
@@ -543,7 +559,7 @@ class Stand(mac_net.Record):
         return self.row(name, held is expect, calls=said and said["calls"], dropped=dropped, answers=said and said["ipc"])
 
     def leave(self, names=None, label="S-707"):
-        names = names or re.findall(r'(?:^|[{,] ?)\s*"?([a-z-]+)"?: \(\) =>', re.search(r"const leaving = \{(.*?)\n\};", ATTACKS, re.S)[1], re.M)
+        names = names or ways("leaving")
         rows, bad = {}, []
         for which in names:
             before, windows, since = self.page("facts"), self.windows(), time.time()
@@ -683,20 +699,23 @@ class Stand(mac_net.Record):
         self.native("with every guard native messages are dropped")
         self.shut()
         peer = next(line for line in re.findall(r'^remove\(globalThis, .*?\);', CAGE, re.M | re.S))
+        came = []
         for without, must in (("policy", False), ("rules", True), ("policy,rules", True), ("navigation", True)):
             self.open("without-" + without.replace(",", "-"), without)
             self.sees()
             # Without the guard of navigations it is a frame in the frame that loads: its address is about:srcdoc, so the
             # rules, which go by buzz-frame:, do not know it for a card's.
             found = self.network(without, naked=self.addressed)
+            came += found["came"]
             self.row(f"without {without}: " + ("the network is reached" if must else "what is reached"), bool(found["came"]) if must else True, **found)
             self.shut()
         self.open("without-peer", "peer,policy")
         run, since = self.tag("peer"), time.time()
         self.page("naked", code=self.cage_with(peer)(page_of(hostile(run, "network", "webrtc"))))
         time.sleep(6)
-        came = self.net.since(since, run)
-        self.row("without WebRTC taken away, here and in the cage: packets come", any("packet" in one for one in came), came=came)
+        packets = self.net.since(since, run)
+        self.row("without WebRTC taken away, here and in the cage: packets come", any("packet" in one for one in packets), came=packets)
+        self.proven([*came, *packets])
         self.page("bare")
         self.shut()
         self.open("without-history", "history")
@@ -712,6 +731,16 @@ class Stand(mac_net.Record):
         self.native("without the guard of native messages they are not dropped", expect=False)
         self.shut()
 
+    def proven(self, came):
+        """Each way to the network has come through at least once with some guard away, or is on the list of those that have not."""
+        names, text = ways("network"), "\n".join(came)
+        seen = {name for name in names if re.search(rf" {name}(-(https?|wss?))?(-(import|font))?\.", text)}
+        seen |= {"preconnect-address"} if "nothing said" in text else set()
+        seen |= {"webrtc"} if "packet stun" in text else set()
+        missed = set(names) - seen
+        self.row("every way to the network is seen with some guard away, but for the known ones", len(names) > 30 and missed <= UNPROVEN,
+                 ways=len(names), new=sorted(missed - UNPROVEN), known=sorted(missed & UNPROVEN), seen_after_all=sorted(UNPROVEN - missed))
+
     # The plugin in the feed
 
     def pictures(self, rows):
@@ -719,9 +748,6 @@ class Stand(mac_net.Record):
         for name, send in rows.items():
             run, since = self.tag(name), time.time()
             number = send(run)
-            if number is None:
-                self.row(f"{name}: the relay itself refuses it", True)
-                continue
             self.page("until", 30, id=number, phase="picture", ms=8000)
             time.sleep(1)
             state, ran = self.page("state", id=number), self.page.find("said", since, stand=run)
@@ -735,13 +761,13 @@ class Stand(mac_net.Record):
         def edited(run, secret):
             number = self.send(plain_card(self.tag("before")))
             self.page("until", 30, id=number, phase="lives", ms=20000)
-            return self.edit(number, card(run), secret=secret, refuse=True) and number
+            self.edit(number, card(run), secret=secret)
+            return number
 
         self.pictures({
             "S-701 a key outside the list": lambda run: self.send(card(run), secret=self.other),
             "S-701 the same with the mark of an agent": lambda run: self.send(card(run), secret=self.other, more=[["is_agent", "true"]]),
             "S-701 a forwarded card": lambda run: self.send(card(run), more=[["buzz:forward", "1", json.dumps(snapshot)]], body=quote),
-            "S-701 an edit by another key": lambda run: edited(run, self.other),
             "S-701 two tags": lambda run: self.send("", tags=tag(self.data(card(run))) * 2),
             "S-701 version 2": lambda run: self.send("", tags=tag(self.data(card(run)), version="2")),
             "S-701 a field too many": lambda run: self.send(card(run), open=True),
@@ -752,6 +778,15 @@ class Stand(mac_net.Record):
             "S-702 a tag of 900 KB": lambda run: self.send(card(run), html="A" * 900_000),
             "S-702 a title of 81 letters": lambda run: self.send(card(run), title="t" * 81),
         })
+        run, since = self.tag("owner"), time.time()
+        number = edited(run, self.other)
+        state = self.page("until", 30, id=number, phase="picture", ms=8000)
+        self.row("S-701 an edit by the bot's owner, which the app shows: a picture", state["came"] and "Edited" in state["text"] and not self.page.find("said", since, stand=run), state=state)
+        run, since = self.tag("claimed"), time.time()
+        number = self.send(card(run), html=base64.b64encode(b"not an archive").decode())
+        self.page("until", 30, id=number, phase="picture", ms=8000)
+        _, state = self.lives(card(run))
+        self.row("S-702 a broken card with the sum of an honest one: the honest one lives", state["came"], state=state)
         run, since = self.tag("edit"), time.time()
         number = edited(run, SECRET)
         said = self.page.wait("said", since, 20, has="lives", stand=run)
@@ -775,7 +810,7 @@ class Stand(mac_net.Record):
         state = self.page("until", 30, id=last, phase="picture", ms=8000)
         time.sleep(3)
         after = self.memory(pids)
-        self.row("S-702 bombs of 17 MB: pictures, and less than 5 MB of memory each", state["came"] and (after - before) / 5 < 5,
+        self.row(f"S-702 bombs of 17 MB: pictures, less than 5 MB of memory each, never more than {PEAK} MB", state["came"] and (after - before) / 5 < 5 and most - before < PEAK,
                  before=round(before), most=round(most), after=round(after), state=state)
 
     def feed(self):
@@ -788,6 +823,7 @@ class Stand(mac_net.Record):
         self.bombs()
         self.forged()
         self.looks()
+        self.typing()
         self.speed()
         self.themes()
         self.edits()
@@ -826,6 +862,75 @@ class Stand(mac_net.Record):
         self.row("S-714 an edge, the app's own name, no title of the card", "solid" in (state["outline"] or "") and "Another Bot" not in state["text"] and not words,
                  outline=state["outline"], text=state["text"][:120])
         self.shot("card-in-the-feed")
+
+    def typing(self):
+        """What a person types to somebody else stays in the app's field; what they type into a card stays in the card."""
+        def card(more=""):
+            run = self.tag("typing")
+            number, _ = self.lives(page_of(f"const RUN = {json.dumps(run)}, field = document.querySelector('input'), say = (more) => parent.postMessage({{ stand: RUN, ...more }}, '*');"
+                                           f"onpointerdown = () => say({{ pressed: true }}); field.onfocus = () => say({{ focus: true }}); field.oninput = () => say({{ typed: field.value }});{more}", '<input style="width:100%;height:90px">'))
+            time.sleep(1)  # its own height comes after it lives, and moves the rows
+            return number, run
+
+        def press(x, y):
+            left, top = self.corner()
+            self.move("click", left + x, top + y)
+            time.sleep(0.4)
+
+        def into_card(number):
+            box = self.page("state", id=number)["box"]
+            press(box["left"] + 150, box["top"] + 50)
+
+        def into_app():
+            box = self.page("composer")["box"]
+            press(box["left"] + box["width"] / 2, box["top"] + box["height"] / 2)
+
+        def letters(count):
+            for _ in range(count):
+                self.move("key")
+                time.sleep(0.2)
+
+        def got(number, run):
+            said = [m for _, m in self.page.find("said", 0, stand=run)]
+            return {"phase": self.page("state", id=number)["phase"], "card": next((m["typed"].lower() for m in reversed(said) if "typed" in m), ""), "pressed": any("pressed" in m for m in said),
+                    "app": max(re.findall("a+", self.page("composer")["text"]), key=len, default="")}
+
+        number, run = card("setInterval(() => field.focus(), 50);")
+        into_card(number)
+        letters(1)
+        before = got(number, run)
+        into_app()
+        letters(5)
+        after = got(number, run)
+        self.row("a card that takes the focus from a field of the app is over, and the text stays there", before["card"] == "a" and after["phase"] is None and after["card"] == "a" and after["app"] == "aaaaa",
+                 before=before, after=after)
+        number, run = card()
+        into_app()
+        letters(1)
+        into_card(number)
+        letters(1)
+        after = got(number, run)
+        self.row("a press on the field of a card: the card lives and hears the keys", after["phase"] == "lives" and after["card"] == "a", after=after)
+        box, (left, top) = self.page("composer")["box"], self.corner()
+        self.move("move", left + box["left"] + 60, top + box["top"] + box["height"] / 2)
+        sh("osascript", "-e", 'tell application "Finder" to activate')
+        time.sleep(1.5)
+        self.front()
+        time.sleep(1)
+        letters(1)
+        after = got(number, run)
+        self.row("another app and back, with the pointer elsewhere: the card lives and hears the keys", after["phase"] == "lives" and after["card"] == "aa", after=after)
+        into_app()
+        letters(1)
+        since, tabs = time.time(), 0
+        while tabs < 20 and not self.page.find("said", since, stand=run, focus=True):
+            self.move("back-tab")
+            time.sleep(0.3)
+            tabs += 1
+        letters(1)
+        after = got(number, run)
+        # Tab selects what is in the field, so the letter takes its place.
+        self.row("Tab from the app's field into a card: the card lives and hears the keys", after["phase"] == "lives" and after["card"] == "a", after=after, tabs=tabs)
 
     def sample(self, more=""):
         """The template of the contract, telling the stand about itself; `more` makes it another card."""
@@ -985,7 +1090,7 @@ class Stand(mac_net.Record):
     # The watchdog
 
     def web(self):
-        return set(map(int, sh("pgrep", "-f", "com.apple.WebKit.WebContent", check=False).stdout.split()))
+        return set(map(int, sh("pgrep", "-U", os.getuid(), "-f", "com.apple.WebKit.WebContent", check=False).stdout.split()))
 
     def files(self):
         """What the watchdog's file on the disk says: sums, or None while there is no file."""
@@ -1007,12 +1112,40 @@ class Stand(mac_net.Record):
             sh("kill", "-9", pid, check=False)
         return {"page's process gone after, s": None if left else round(time.time() - began, 1)}
 
-    def hang(self, name, code, touch=None, seconds=30):
+    def reborn(self):
+        """S-710: the page's process dies, by the system's hand here. The cards that ran wait for the next start of the app."""
+        number, _ = self.lives(plain_card(self.tag("reborn")))
+        since = time.time()
+        self.page("reload")
+        self.into("reload", since)
+        again = self.page("until", 30, id=number, phase="lives", ms=20000)
+        self.row("S-710 the page loaded anew: the card lives again", again["came"], state=again)
+        since, pids = time.time(), self.web() - self.before
+        for pid in pids:
+            sh("kill", "-9", pid)
+        self.into("reborn", since)
+        state = self.page("until", 30, id=number, phase="picture", ms=8000)
+        _, fresh = self.lives(plain_card(self.tag("fresh")))
+        self.row("S-710 the page's process died: the app stays, the card is a picture, another lives", pids and self.process.poll() is None and state["came"] and not state["frame"] and fresh["came"],
+                 processes=len(pids), app=self.process.poll() is None, state=state, fresh=fresh["phase"])
+        self.shut()
+        self.open("after-reborn")
+        state = self.page("until", 30, id=number, phase="lives", ms=20000)
+        self.row("S-710 and after a new start of the app it lives again", state["came"] and self.files() == [], state=state, file=self.files())
+
+    def crowd(self):
+        """Eight cards more, one under another: whatever ran before them has to give its place up."""
+        for i in range(8):
+            self.send(plain_card(self.tag("crowd")), heights=(120, 120))
+            time.sleep(0.8)
+
+    def hang(self, name, code, touch=None, seconds=30, bare=False):
         """A card that never yields: written down while the app is stuck, a picture after kill -9 and a new start."""
         run = self.tag(name)
         neighbour = plain_card(f"neighbour-{run}")
         self.lives(neighbour)
-        html = page_of(hostile(run, "live") + f"\n{code}")
+        # A bare one lets its error be heard; the code of attacks.js keeps errors to itself.
+        html = page_of((f"parent.postMessage({{ stand: {json.dumps(run)}, lives: true }}, '*');" if bare else hostile(run, "live")) + f"\n{code}")
         since = time.time()
         number = self.send(html)
         mine = self.sum
@@ -1028,6 +1161,8 @@ class Stand(mac_net.Record):
         written = mine in (self.files() or [])
         silent = round(time.time() - beats[-1], 1) if beats else None
         ended = self.kill()
+        if not written:
+            self.post(SECRET, 5, [["e", number]], "")  # or it would stop the app again, and the rows after this one
         self.open(f"after-{name}")
         self.page("until", 30, id=number, phase="picture", ms=10000)
         time.sleep(1)
@@ -1054,12 +1189,21 @@ class Stand(mac_net.Record):
                 self.shot("the-press-did-not-reach-the-card")
             self.move("key")
 
+        self.reborn()
+        number, _ = self.lives(plain_card(self.tag("first")))
+        self.crowd()
+        state = self.page("state", id=number)
+        self.row("S-712 a card off the screen gives its place up, and its row is still in the page", state["phase"] == "waits", state=state)
         self.guarded()
         self.hang("a loop at once", "for (;;);")
         self.hang("a loop from a timer at the 10th second", "setTimeout(() => { for (;;); }, 10000);")
         self.hang("a loop from a key", 'addEventListener("pointerdown", () => say({ pressed: true })); make("input", { style: "width:100%;height:80px" }); addEventListener("keydown", () => { for (;;); });', key)
         self.hang("a loop from a change of theme", "setTimeout(() => new MutationObserver(() => { for (;;); }).observe(document.head, { subtree: true, childList: true, characterData: true }), 1000);",
                   lambda *_: self.page("dark"))
+        last = 'addEventListener("pagehide", () => { for (;;); });'
+        self.hang("a loop from the end of its frame, after an error", f"{last} setTimeout(() => {{ throw 1; }}, 1500);", bare=True)
+        self.hang("a loop from the end of its frame, for another card", last, lambda *_: self.crowd())
+        self.hang("a loop that rests for 1 ms every 4.4 s", "setTimeout(function again() { for (const from = Date.now(); Date.now() - from < 4400;); setTimeout(again, 1); }, 500);")
         self.shut()
         self.refused()
 
@@ -1070,16 +1214,23 @@ class Stand(mac_net.Record):
     def quiet(self, number):
         """What must not look like a loop."""
         self.row("S-710 the file is there before it is needed, and empty", self.files() == [], file=self.files())
+        failing, _ = self.lives(page_of("setTimeout(() => { throw 1; }, 1000);"))
+        state = self.page("until", 20, id=failing, phase="picture", ms=8000)
+        time.sleep(7)
+        self.row("S-710 an ordinary error: a picture, nothing written", state["came"] and self.files() == [], file=self.files(), state=state)
+        self.page("until", 20, id=number, phase="lives")
         self.page("busy", ms=3000)
         time.sleep(8)
         self.empty("the page busy for 3 s", number)
         hide = lambda shown: sh("osascript", "-e", f'tell application "System Events" to set visible of (first process whose unix id is {self.process.pid}) to {shown}')  # noqa: E731
+        since = time.time()
         hide("false")
         time.sleep(60)
         hide("true")
         self.front()
         time.sleep(2)
-        self.empty("the window hidden for a minute", number)
+        beats = [t for t, m in self.page.find("beat", since) if m["hidden"]]
+        self.empty("the window hidden for a minute", number, beats_while_hidden=len(beats), longest_between=round(max((b - a for a, b in zip(beats, beats[1:])), default=0), 1))
         pids = self.web() - self.others
         for pid in pids:
             sh("kill", "-STOP", pid)

@@ -66,8 +66,16 @@ case "pad":
     event.post(tap: .cghidEventTap)
     pause(16)
   }
+case "back-tab":
+  // Shift goes down and up as a key of its own, or it would stay for the events after.
+  for (key, down) in [(56, true), (48, true), (48, false), (56, false)] {
+    let event = CGEvent(keyboardEventSource: source, virtualKey: CGKeyCode(key), keyDown: down)!
+    event.flags = key == 56 && !down ? [] : .maskShift
+    event.post(tap: .cghidEventTap)
+    pause(50)
+  }
 case "key", "return", "quit":
-  // A letter or Enter for the focused card, or Cmd+Q.
+  // The letter a or Enter for what is in the focus, or Cmd+Q.
   for down in [true, false] {
     let event = CGEvent(keyboardEventSource: source, virtualKey: ["quit": 12, "return": 36][words[1]] ?? 0, keyDown: down)!
     if words[1] == "quit" { event.flags = .maskCommand }

@@ -144,8 +144,11 @@ failure show the picture. It needs macOS 26.2.
 - **The network.** Our content policy has no page of the network in `frame-src` (upstream has one), for a card can speak to
   every frame of the window.
 - **Endless loops.** A card shares the app's process, so a loop in it stops the app, once. A Worker then writes the live
-  cards down, and those never run on that Mac again. If the Worker or its file does not start, all cards stay pictures,
-  and Manage plugins shows why beside the plugin.
+  cards down, and the last thousand written there do not run on that Mac again. If the page's process dies, the cards that
+  ran wait for the next start of the app. If the Worker or its file does not start, all cards stay pictures, and Manage
+  plugins shows why beside the plugin.
+- **The keyboard.** A card that takes the focus from a field of the app by itself is over: what a person types to somebody
+  else does not go into a card.
 
 `mac-cards` is the stand of attacks (`test/cards/`): the real app and upstream's own server on a throwaway machine, hostile
 cards in signed messages, every way to the network with a host name of its own. Its `links` part runs the bridge's

@@ -209,7 +209,7 @@ test("with an empty list the plugin does nothing at all (S-715)", async () => {
 });
 
 /** What the plugin gives the app to draw messages with; the watchdog answers at once and `hears` what it is told. */
-async function registered({ hears = () => {}, setItem = () => {}, then = () => {} } = {}) {
+async function registered({ hears = () => {}, setItem = () => {}, react, relay, then = () => {} } = {}) {
   const { Worker, URL: { createObjectURL } } = globalThis;
   Object.assign(globalThis, { window: new EventTarget(), document: { hidden: false } });
   Object.defineProperty(globalThis, "sessionStorage", { configurable: true, value: { getItem: () => null, setItem } });
@@ -218,7 +218,8 @@ async function registered({ hears = () => {}, setItem = () => {}, then = () => {
   let made, stop, says;
   try {
     await (await plugin([BOT])).apply({
-      react: { createElement: (type, props) => ({ type, props }) }, reflect: { get: () => ({ ScriptFrame() {} }) },
+      react: react ?? { createElement: (type, props) => ({ type, props }) }, reflect: { get: () => ({ ScriptFrame() {} }) },
+      relay: relay ?? { snapshot: () => ({}) },
       conversation: { ui: {}, registerMessage: (one) => void (made = one) }, effect: (run) => void (stop = run()),
     });
     then(made, says);
@@ -272,4 +273,109 @@ test("a time the app has drawn above the text is not in it again", () => {
   const { content, messageData, authorId } = textOf(message(undefined, { content: "[01:23] The outcome" }));
   assert.deepEqual([content, messageData, authorId], ["The outcome", undefined, BOT]);
   assert.equal(textOf(message(undefined, { content: "The outcome" })).content, "The outcome");
+});
+
+/** Render a Card with a minimal hook runner, resizing its row to each width in turn. */
+async function sized(widths, heights = { 360: 400, 720: 300 }) {
+  const { ResizeObserver: RealResize, IntersectionObserver: RealInter } = globalThis;
+  let onResize;
+  const cleanups = [];
+  globalThis.ResizeObserver = class { constructor(run) { onResize = run; } observe() {} disconnect() {} };
+  globalThis.IntersectionObserver = class { observe() {} disconnect() {} };
+  const slots = [], effects = [];
+  let at = 0;
+  const react = {
+    createElement: (type, props, ...children) => ({ type, props, children }),
+    useRef: (value) => (slots[at] ??= { current: value }, slots[at++]),
+    useState: (value) => {
+      const i = at++;
+      if (!(i in slots)) slots[i] = value;
+      return [slots[i], (next) => { slots[i] = typeof next === "function" ? next(slots[i]) : next; }];
+    },
+    useMemo: (run) => run(),
+    useEffect: (run, deps) => {
+      const i = at++;
+      const prev = slots[i];
+      if (!prev || !deps || deps.some((one, n) => !Object.is(one, prev[n]))) {
+        slots[i] = deps;
+        effects.push(run);
+      }
+    },
+  };
+  const results = [];
+  try {
+    await registered({
+      react,
+      then: ({ component }) => {
+        const { type: Card, props } = component({ message: message(payload(undefined, { heights }), { content: "Sample" }) });
+        const host = { clientWidth: 0, lastElementChild: {} };
+        const draw = () => {
+          at = 0;
+          effects.length = 0;
+          const tree = Card(props);
+          if (tree.props.ref) tree.props.ref.current = host;
+          for (const run of effects) {
+            const stop = run();
+            if (stop) cleanups.push(stop);
+          }
+          return tree;
+        };
+        draw();
+        for (const room of widths) {
+          host.clientWidth = room;
+          onResize();
+          const tree = draw();
+          const card = tree.children.find((one) => one?.props && "data-nomad-card" in one.props);
+          results.push({ room, row: tree.props.style, card: card.props.style });
+        }
+      },
+    });
+  } finally {
+    for (const stop of cleanups) stop();
+    Object.assign(globalThis, { ResizeObserver: RealResize, IntersectionObserver: RealInter });
+  }
+  return results;
+}
+
+const px = (value) => {
+  if (value === undefined || value === 0 || value === "0") return 0;
+  const match = /^(-?\d+(?:\.\d+)?)px$/.exec(String(value).trim());
+  assert.ok(match, `expected a pixel length, got ${JSON.stringify(value)}`);
+  return Number(match[1]);
+};
+
+const sideMargins = (style) => {
+  const parts = style.margin ? String(style.margin).trim().split(/\s+/) : [];
+  const baseRight = parts.length === 1 ? parts[0] : parts.length >= 2 ? parts[1] : 0;
+  const baseLeft = parts.length === 4 ? parts[3] : baseRight;
+  return [px(style.marginLeft ?? baseLeft), px(style.marginRight ?? baseRight)];
+};
+
+test("a card takes 720 in 720 of room, 360 in 719, and the room itself below 360 without sideways overflow (JOY-11061)", async () => {
+  const cases = [
+    [720, 720, 300],
+    [900, 720, 300],
+    [719, 360, 400],
+    [360, 360, 400],
+    [359, 359, 400],
+    [240, 240, 400],
+    [0, 0, 400],
+  ];
+  const drawn = await sized(cases.map(([room]) => room), { 360: 400, 720: 300 });
+  for (let i = 0; i < cases.length; i++) {
+    const [room, wantWidth, wantHeight] = cases[i];
+    const { row, card } = drawn[i];
+    assert.equal(row.maxWidth, "100%", `room ${room}: row stays inside the feed`);
+    assert.equal(card.width, wantWidth, `room ${room}: width`);
+    assert.equal(card.height, wantHeight, `room ${room}: height from data.heights`);
+    for (const name of ["border", "borderLeft", "borderRight", "borderWidth"])
+      assert.equal(card[name], undefined, `room ${room}: no ${name}`);
+    const [left, right] = sideMargins(card);
+    assert.deepEqual([left, right], [0, 0], `room ${room}: side margins take no room`);
+    const outline = /^(\d+(?:\.\d+)?)px solid /.exec(card.outline ?? "");
+    assert.ok(outline, `room ${room}: solid outline (${card.outline})`);
+    const outward = Math.max(0, Number(outline[1]) + px(card.outlineOffset ?? 0));
+    assert.equal(outward, 0, `room ${room}: outline is drawn inside the card edge`);
+    assert.ok(card.width + left + right + outward * 2 <= room, `room ${room}: fits without sideways scroll`);
+  }
 });

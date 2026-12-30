@@ -38,7 +38,7 @@ Before the first: Wi-Fi is on, and no other app plays or records.
 |---|---|---|
 | 1 Attacks | wait for `done`, about 2 minutes | the last line before `done` is `{"attacks":99,"bad":0}`: nothing got out and every card ended as it may |
 | 2 No cage | wait for `done` | control: at least 25 lines, each with hits, but for `dns-prefetch`, which only a name server sees |
-| 3 Loop at once | wait, then press Готово | "Карточка не отвечает. Закройте её и сверните приложение на минуту: иначе она тратит батарею." within 11 s; Готово closes the screen in under 1 s. Then wait 20 s, go to the home screen for a minute and come back: the first `cores after` are 1.0 above `cores before`, the last two within 0.2 of it. Press 3 again: `refused` |
+| 3 Loop at once | wait, then press Готово | "Карточка не отвечает. Закройте её и сверните приложение на минуту: иначе она тратит батарею." within 11 s; Готово closes the screen in under 1 s. Go to the home screen at once, for a minute, and come back: the first three `cores after` are 1.0 above `cores before`, the last two within 0.2 of it. When `done` is there press 3 again: `refused` |
 | 4 Loop on a press | press Loop, wait, press Готово | the same message 5 to 7 s after the press; home for a minute, and the same `cores after` |
 | 4 again | press Loop and Готово at once | closes in under 1 s; home for a minute, and the same `cores after` |
 | 5 Loop on leaving | wait 3 s, press Готово | the card loops only when it is told that it leaves: closes in under 1 s; home for a minute, and the same `cores after` |

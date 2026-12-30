@@ -26,12 +26,17 @@ def edit(path, old, new):
     path.write_text(text.replace(old, new))
 
 
+def believe(module):
+    """The stand's bot in place of whoever is listed. An item in the page's storage empties the list again (S-715)."""
+    if not module.is_file():
+        raise mac.Refused(f"{module.name}: no such module")
+    module.write_text(f'export default {{ nomadCardBots: localStorage.getItem("stand-no-bots") ? [] : ["{mac_net.public_key(SECRET)}"] }};\n')
+
+
 def dress(tree):
     mac.patch_apply(tree, HERE / "weak.patch")
     bundled = tree / "src/bundled"
-    # An item in the page's storage empties the list again: that is what every build for people has today (S-715).
-    edit(bundled / "nomad-card/bots.js", "export const BOTS = [];",
-         f'export const BOTS = localStorage.getItem("stand-no-bots") ? [] : ["{mac_net.public_key(SECRET)}"];')
+    believe(bundled / "nomad-card/bots.js")
     shutil.copytree(HERE / "hook", bundled / "nomad-stand")
     edit(bundled / "org.ts", 'import * as nomadCard', 'import * as nomadStand from "./nomad-stand/plugin.js";\nimport * as nomadCard')
     edit(bundled / "org.ts", '  "nomadhouse.card": nomadCard,', '  "nomadhouse.stand": nomadStand,\n  "nomadhouse.card": nomadCard,')

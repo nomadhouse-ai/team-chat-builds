@@ -134,8 +134,9 @@ A bot's message can carry a card: HTML with levers, inside the signed message, b
 `mac/files/src/bundled/nomad-card/` runs it in the feed, in the app's own `ScriptFrame`; the phone, stock Buzz and every
 failure show the picture. It needs macOS 26.2.
 
-- **Who is believed.** Only a message signed by a key in `bots.js`. The list is empty now, and that is the switch of the
-  whole feature: with an empty list the plugin does nothing.
+- **Who is believed.** Only a message signed by a key in `bots.js`. That list is the switch of the whole feature: with an
+  empty one the plugin does nothing. `test/mac.test` holds the agreed keys, and `mac.py check-app` refuses an app whose
+  built pages have other keys or anything of the stand below.
 - **The cage.** `card-frame.js` is the bridge's own file, the same for the bridge, the Mac and the phone. It is never
   edited here; `test/mac.test` holds its hash. It gives no element an address: WebKit connects to the host of a link into
   a new window before anybody is asked, and neither a policy nor a content rule stops that. A card with a link in it is

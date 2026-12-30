@@ -8,11 +8,16 @@ import vm from "node:vm";
 import { gzipSync } from "node:zlib";
 
 const source = readFileSync(new URL("../mac/files/src/bundled/nomad-card/plugin.js", import.meta.url), "utf8");
-// The app's bundler reads these two lines; here they stand for an empty cage and an empty list.
-const alone = source.replace(/^import cage .*$/m, 'const cage = "";').replace(/^import \{ BOTS \} .*$/m, "const BOTS = [];");
-const { readCard, unpack, WATCH, apply } = await import(`data:text/javascript;base64,${Buffer.from(alone).toString("base64")}`);
-
 const BOT = "a".repeat(64), OTHER = "b".repeat(64);
+/** The plugin with these bots. The app's bundler reads its imports; here they stand for an empty cage, the list, and the
+ * app's function that takes a time off the text of a reply to a video. */
+const plugin = (bots) => {
+  const lines = { cage: '""', bots: JSON.stringify({ nomadCardBots: bots }),
+    "{ parseMediaTimeReply }": "{ parseMediaTimeReply: (text) => text.startsWith('[01:23] ') ? { content: text.slice(8) } : undefined }" };
+  const alone = source.replace(/^import (.+) from .*$/gm, (_, name) => `const ${name} = ${lines[name]};`);
+  return import(`data:text/javascript;base64,${Buffer.from(alone).toString("base64")}`);
+};
+const { readCard, unpack, WATCH, apply, textOf } = await plugin([]);
 const sum = (bytes) => createHash("sha256").update(bytes).digest("hex");
 const payload = (html = "<p>Sample</p>", more) => ({
   title: "Sample", html: gzipSync(html).toString("base64"), size: Buffer.byteLength(html), sha256: sum(html),
@@ -50,12 +55,13 @@ test("only the form of the contract, to a field (S-701, S-709)", () => {
     ["a sum in capitals", payload(undefined, { sha256: "A".repeat(64) })],
     ["a picture by address", payload(undefined, { picture: "https://example.com/a.png" })],
     ["a size over the limit", payload(undefined, { size: 128 * 1024 + 1 })],
-    ["no size", payload(undefined, { size: 0 })],
+    ["no size", payload(undefined, { size: 0 })], ["a title of 81 letters", payload(undefined, { title: "t".repeat(81) })],
   ]) assert.equal(read(message(card, {}, tag)), undefined, name);
   assert.equal(read({ authorId: BOT, messageData: "{" }), undefined, "not JSON");
-  assert.ok(read(message(payload(undefined, { title: "t".repeat(31_000) }))), "a tag near its limit");
-  assert.equal(read(message(payload(undefined, { title: "t".repeat(32_768) }))), undefined, "a tag over 32 KB");
-  assert.equal(read(message(payload(undefined, { title: "ж".repeat(17_000) }))), undefined, "over 32 KB in bytes only");
+  assert.ok(read(message(payload(undefined, { title: "🍋".repeat(80) }))), "a title of 80 letters, as the bridge counts them");
+  assert.ok(read(message(payload(undefined, { html: "t".repeat(31_000) }))), "a tag near its limit");
+  assert.equal(read(message(payload(undefined, { html: "t".repeat(32_768) }))), undefined, "a tag over 32 KB");
+  assert.equal(read(message(payload(undefined, { html: "ж".repeat(17_000) }))), undefined, "over 32 KB in bytes only");
   const long = "x".repeat(1 << 20), parse = JSON.parse;
   JSON.parse = () => assert.fail("a tag of 1 MB was read");
   try {
@@ -159,4 +165,51 @@ test("without its file the watchdog says so, and why (S-710)", async () => {
 
 test("with an empty list the plugin does nothing at all (S-715)", async () => {
   assert.equal(await apply(new Proxy({}, { get: (_, name) => assert.fail(`asked for ${String(name)}`) })), undefined);
+});
+
+/** What the plugin gives the app to draw messages with; the watchdog answers at once. */
+async function registered() {
+  const { Worker, URL: { createObjectURL } } = globalThis;
+  globalThis.Worker = class { postMessage() {} terminate() {} set onmessage(run) { setTimeout(run, 0, { data: { gone: [] } }); } };
+  URL.createObjectURL = () => "blob:x";
+  let made, stop;
+  try {
+    await (await plugin([BOT])).apply({
+      react: { createElement: (type, props) => ({ type, props }) }, reflect: { get: () => ({ ScriptFrame() {} }) },
+      conversation: { ui: {}, registerMessage: (one) => void (made = one) }, effect: (run) => void (stop = run()),
+    });
+  } finally {
+    Object.assign(globalThis, { Worker });
+    URL.createObjectURL = createObjectURL;
+    const { revokeObjectURL } = URL;
+    URL.revokeObjectURL = () => {};
+    stop?.();
+    URL.revokeObjectURL = revokeObjectURL;
+  }
+  return made;
+}
+
+test("other HTML in the same message is another card, another text is not", async () => {
+  const { component } = await registered();
+  const drawn = (html, content) => component({ message: message(payload(html), { content }) });
+  const [january, february, marked] = [drawn("<p>January</p>", "January"), drawn("<p>February</p>", "February"), drawn("<p>January</p>", "✔ January")];
+  assert.notEqual(january.props.key, february.props.key);
+  assert.deepEqual([marked.type, marked.props.key], [january.type, january.props.key]);
+});
+
+test("only the card's own picture is left out beside it", async () => {
+  const { ownsAttachment } = await registered();
+  const own = payload().picture, other = "d".repeat(64), one = message();
+  const owns = (url, kind = "image") => ownsAttachment(one, { kind, url });
+  assert.equal(owns(`https://media.example/media/${own}.png`), true);
+  assert.equal(owns(`https://media.example/media/${own}`), true);
+  for (const url of [`${other}.png`, `${other}.png?of=${own}`, `${other}.png#${own}`, `${own}/${other}.png`, `${own}${other}.png`])
+    assert.equal(owns(`https://media.example/media/${url}`), false, url);
+  assert.equal(owns(`https://media.example/media/${own}.png`, "video"), false);
+});
+
+test("a time the app has drawn above the text is not in it again", () => {
+  const { content, messageData, authorId } = textOf(message(undefined, { content: "[01:23] The outcome" }));
+  assert.deepEqual([content, messageData, authorId], ["The outcome", undefined, BOT]);
+  assert.equal(textOf(message(undefined, { content: "The outcome" })).content, "The outcome");
 });

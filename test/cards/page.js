@@ -75,7 +75,7 @@ export default async function ({ ctx, createRoot, send, args: { do: what, ...arg
       }
     };
 
-    let naked;
+    let naked, turned = [];
     return {
       // Into a channel, past the first screens and tours, by the page's own buttons.
       enter: async ({ name, id }) => {
@@ -101,9 +101,9 @@ export default async function ({ ctx, createRoot, send, args: { do: what, ...arg
       },
       state: ({ id }) => state(id),
       // Waits for a card to get to a phase; "picture" is the phase of one the app shows without us.
-      until: async ({ id, phase, ms = 15000, still = false }) => {
+      until: async ({ id, phase, ms = 15000 }) => {
         for (const end = performance.now() + ms; performance.now() < end; await pause(50)) {
-          if (!still) (row(id) ? row(id).scrollIntoView({ block: "center" }) : feed()?.scrollTo(0, 1e9));
+          (row(id) ? row(id).scrollIntoView({ block: "center" }) : feed()?.scrollTo(0, 1e9));
           const now = state(id);
           if (phase === "picture" ? now.shown && !now.phase && now.picture : now.phase === phase) return { ...now, came: true };
         }
@@ -151,6 +151,23 @@ export default async function ({ ctx, createRoot, send, args: { do: what, ...arg
         look();
         return true;
       },
+      // What a row shows from now on, at every change of the page: which of these words, the card's phase, which frame it
+      // is in the order of coming.
+      turns: ({ id, words }) => {
+        const frames = [];
+        turned = [];
+        const look = () => {
+          const at = row(id), live = card(id), frame = live?.querySelector("iframe");
+          if (frame && !frames.includes(frame)) frames.push(frame);
+          const now = { words: words.findIndex((one) => at?.textContent.includes(one)), phase: live?.dataset.nomadCard ?? null, frame: frame ? frames.indexOf(frame) : null };
+          if (JSON.stringify(now) !== JSON.stringify(turned.at(-1))) turned.push(now);
+        };
+        look();
+        new MutationObserver(look).observe(document.body, { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ["data-nomad-card"] });
+        return true;
+      },
+      turned: () => turned,
+      images: ({ id }) => [...row(id).querySelectorAll("img[src*='media']")].map((one) => one.src),
       dark: ({ on }) => { const { classList } = document.documentElement; const was = classList.contains("dark"); classList.toggle("dark", on ?? !was); return { was }; },
       listen: () => { addEventListener("mousemove", (event) => { globalThis.standAt = { x: event.clientX, y: event.clientY }; }, true); return true; },
       pointer: () => globalThis.standAt ?? null,

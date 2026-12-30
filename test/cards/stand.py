@@ -330,14 +330,17 @@ class Stand(mac_net.Record):
         picture = self.work / "card.png"
         picture.write_bytes(mac_net.png(720, 300))
         self.picture = hashlib.sha256(picture.read_bytes()).hexdigest()
-        self.channel("stand", [("The picture of every card", "--file", picture)])
+        another = self.work / "another.png"
+        another.write_bytes(mac_net.png(300, 200))
+        self.another = hashlib.sha256(another.read_bytes()).hexdigest()
+        self.channel("stand", [("The picture of every card", "--file", picture), ("Another picture", "--file", another)])
         listed = json.loads(self.buzz("channels", "list"))
         listed = listed if isinstance(listed, list) else listed["channels"]
         self.room = next(one["channel_id"] for one in listed if one.get("name") == "stand")
         self.other = secrets.token_bytes(32)
         self.buzz("channels", "add-member", "--channel", self.room, "--pubkey", mac_net.public_key(self.other))
         got = self.buzz("messages", "get", "--channel", self.room, "--limit", "5")
-        first = next(one for one in self.every(json.loads(got)) if any(tag[0] == "imeta" for tag in one.get("tags", [])))
+        first = next(one for one in self.every(json.loads(got)) if any(tag[0] == "imeta" and self.picture in " ".join(tag) for tag in one.get("tags", [])))
         self.attached = [tag for tag in first["tags"] if tag[0] == "imeta"]
         self.address = next(part.split(" ", 1)[1] for part in self.attached[0] if part.startswith("url "))
 
@@ -376,11 +379,18 @@ class Stand(mac_net.Record):
         self.sum = card["sha256"]
         return {**card, **change}
 
+    def tags(self, payload, **change):
+        return [["message-data", json.dumps({"schema": "nomadhouse.card", "version": "1", "payload": payload, **change}, ensure_ascii=False)]]
+
     def send(self, page, text="A message with a card", secret=SECRET, tags=None, heights=(200, 200), more=(), body=None, **change):
         if tags is None:
-            tags = [["message-data", json.dumps({"schema": "nomadhouse.card", "version": "1", "payload": self.data(page, heights, **change)},
-                                                ensure_ascii=False)]]
+            tags = self.tags(self.data(page, heights, **change))
         return self.post(secret, 9, [*self.attached, *tags, *more], body or f"{text}\n\n![image]({self.address})")
+
+    def edit(self, number, page, text="Edited", secret=SECRET, heights=(200, 200), refuse=False):
+        """The same message with another text and card. Events of one second have no order of their own."""
+        time.sleep(1.1)
+        return self.post(secret, 40003, [["e", number], *self.attached, *self.tags(self.data(page, heights))], f"{text}\n\n![image]({self.address})", refuse=refuse)
 
     # The app
 
@@ -420,7 +430,11 @@ class Stand(mac_net.Record):
         """The plugin as it is in the repository, for a run on an app built before."""
         code = (PLUGIN / "plugin.js").read_text()
         code = code.replace('import cage from "./card-frame.js?raw";', f"const cage = {json.dumps(CAGE)};")
-        code = code.replace('import { BOTS } from "./bots.js";', f"const BOTS = {json.dumps([mac_net.public_key(SECRET)])};")
+        code = code.replace('import bots from "./bots.js";', f"const bots = {json.dumps({'nomadCardBots': [mac_net.public_key(SECRET)]})};")
+        # A module of the app has no address here; what it does to the text is seen on the built plugin.
+        code = code.replace('import { parseMediaTimeReply } from "../../features/messages/media-timecode";', "const parseMediaTimeReply = () => undefined;")
+        if re.search(r"^import ", code, re.M):
+            raise Failed("the plugin imports something the stand has no stand-in for")
         return code
 
     def shut(self):
@@ -708,24 +722,20 @@ class Stand(mac_net.Record):
             if number is None:
                 self.row(f"{name}: the relay itself refuses it", True)
                 continue
-            state = self.page("until", 30, id=number, phase="picture", ms=8000)
+            self.page("until", 30, id=number, phase="picture", ms=8000)
             time.sleep(1)
             state, ran = self.page("state", id=number), self.page.find("said", since, stand=run)
             self.row(name, state["shown"] and state["picture"] and not state["phase"] and not ran, state=state, ran=bool(ran))
 
     def believed(self):
-        card = lambda run: plain_card(run)  # noqa: E731
-        tag = lambda more, **change: [["message-data", json.dumps({"schema": "nomadhouse.card", "version": "1", "payload": more, **change})]]  # noqa: E731
+        card, tag = plain_card, self.tags
         snapshot = {"id": "1" * 64, "authorId": mac_net.public_key(SECRET), "channelId": self.room, "authorName": BOT, "content": f"A card ![image]({self.address})", "createdAt": 1767225600}
         quote = f"Forwarded message from {BOT} · 2026-01-01T00:00:00.000Z\n\n> {snapshot['content']}"
 
         def edited(run, secret):
             number = self.send(plain_card(self.tag("before")))
             self.page("until", 30, id=number, phase="lives", ms=20000)
-            changed = tag(self.data(card(run)))
-            time.sleep(1.1)
-            made = self.post(secret, 40003, [["e", number], *self.attached, *changed], f"Edited\n\n![image]({self.address})", refuse=True)
-            return made and number
+            return self.edit(number, card(run), secret=secret, refuse=True) and number
 
         self.pictures({
             "S-701 a key outside the list": lambda run: self.send(card(run), secret=self.other),
@@ -739,7 +749,8 @@ class Stand(mac_net.Record):
             "S-701 another size": lambda run: self.send(card(run), size=5),
             "S-702 not base64": lambda run: self.send(card(run), html="<img id=stand-mark-html>"),
             "S-702 an archive cut short": lambda run: self.send(card(run), html=base64.b64encode(gzip.compress(card(run).encode())[:-9]).decode()),
-            "S-702 a tag of 900 KB": lambda run: self.send(card(run), title="t" * 900_000),
+            "S-702 a tag of 900 KB": lambda run: self.send(card(run), html="A" * 900_000),
+            "S-702 a title of 81 letters": lambda run: self.send(card(run), title="t" * 81),
         })
         run, since = self.tag("edit"), time.time()
         number = edited(run, SECRET)
@@ -779,6 +790,8 @@ class Stand(mac_net.Record):
         self.looks()
         self.speed()
         self.themes()
+        self.edits()
+        self.beside()
         self.wheel()
         self.many()
         self.shut()
@@ -821,6 +834,11 @@ class Stand(mac_net.Record):
           room:document.scrollingElement.scrollHeight-innerHeight},'*'),200)}</script>"""
         return (HERE / "sample.html").read_text().replace("</body>", f"{tell}<!-- {more} --></body>")
 
+    def moved(self, more):
+        """The sample, whose lever moves by itself soon after the start; it tells about itself under the name `more`."""
+        extra = "<script>setTimeout(()=>{const i=document.getElementById('price');i.value=390;i.dispatchEvent(new Event('input',{bubbles:true}))},400)</script>"
+        return self.sample(more).replace("stand:'sample'", f"stand:'{more}'").replace("</body>", extra + "</body>")
+
     def heights(self):
         """What the sample really needs in this app: the bridge measures it for a real card."""
         number, state = self.lives(self.sample("measure"), heights=(700, 700))
@@ -854,17 +872,53 @@ class Stand(mac_net.Record):
     def themes(self):
         """The theme changes and the levers stay."""
         since = time.time()
-        extra = "<script>setTimeout(()=>{const i=document.getElementById('price');i.value=390;i.dispatchEvent(new Event('input',{bubbles:true}))},400)</script>"
-        number, _ = self.lives(self.sample("theme").replace("</body>", extra + "</body>"), heights=self.tall)
-        before = self.page.wait("said", since, 10, stand="sample", price="390")
+        number, _ = self.lives(self.moved("theme"), heights=self.tall)
+        before = self.page.wait("said", since, 10, stand="theme", price="390")
         self.shot("theme-1")
         self.page("dark")
         time.sleep(1)
-        mine = [m for _, m in self.page.find("said", since, stand="sample") if before and m["born"] == before[1]["born"]]
+        mine = [m for _, m in self.page.find("said", since, stand="theme") if before and m["born"] == before[1]["born"]]
         self.shot("theme-2")
         self.page("dark")
         self.row("the theme passes and the levers stay", before and mine[-1]["price"] == "390" and mine[-1]["back"] != before[1]["back"] and self.page("state", id=number)["phase"] == "lives",
                  before=before and before[1], after=mine and mine[-1])
+
+    def edits(self):
+        """Two edits of one message. Another text over the same card: the card stays as it is, with its levers. Another card:
+        from the first moment of the new text nothing of the card before is there."""
+        since, card = time.time(), self.moved("edits")
+        number, _ = self.lives(card, heights=self.tall, text="Choose a rate")
+        before = self.page.wait("said", since, 10, stand="edits", price="390")
+        self.page("turns", id=number, words=["Choose a rate", "✔ The rate is 390", "Another report"])
+        self.edit(number, card, "✔ The rate is 390", heights=self.tall)
+        self.wait(10, lambda: any(turn["words"] == 1 for turn in self.page("turned")))
+        since = time.time()
+        time.sleep(1)
+        after = [m for _, m in self.page.find("said", since, stand="edits") if before and m["born"] == before[1]["born"]]
+        turns = self.page("turned")
+        self.row("an edit of the text only: the same card, with its levers", before and after and turns[-1]["words"] == 1
+                 and all(turn["phase"] == "lives" and turn["frame"] == 0 for turn in turns) and after[-1]["price"] == "390",
+                 before=before and before[1], after=after and after[-1], turns=turns)
+        run, since = self.tag("another"), time.time()
+        self.edit(number, plain_card(run), "Another report")
+        said = self.page.wait("said", since, 20, has="lives", stand=run)
+        time.sleep(0.5)
+        turns = [turn for turn in self.page("turned") if turn["words"] == 2]
+        self.row("an edit with another card: it waits at once, without the old frame, then lives", said and turns and turns[0]["phase"] == "waits" and turns[0]["frame"] is None
+                 and all(turn["frame"] != 0 for turn in turns) and turns[-1]["phase"] == "lives", turns=turns)
+
+    def beside(self):
+        """Only the card's own picture is left out of its message; the time of a reply to a video is there once."""
+        other = self.address.replace(self.picture, self.another) + f"?of={self.picture}"
+        number, state = self.lives(plain_card(self.tag("beside")), body=f"Two pictures\n\n![image]({self.address})\n\n![image]({other})")
+        self.wait(10, lambda: self.page("images", id=number))
+        images = self.page("images", id=number)
+        self.row("another picture of the message stays, though its address names the card's", state["came"] and other != self.address and len(images) == 1 and self.another in images[0], images=images)
+        if self.hot:
+            return
+        number, state = self.lives(plain_card(self.tag("time")), text="[77:13] The outcome")
+        text = self.page("state", id=number)["text"]
+        self.row("the time of a reply to a video is there once", state["came"] and text.count("77:13") == 1 and "[77:13]" not in text and "The outcome" in text, text=text)
 
     def wheel(self):
         """The wheel and a trackpad over a card scroll the feed, also when the frame is 2 px lower than its card."""
@@ -975,7 +1029,7 @@ class Stand(mac_net.Record):
         silent = round(time.time() - beats[-1], 1) if beats else None
         ended = self.kill()
         self.open(f"after-{name}")
-        state = self.page("until", 30, id=number, phase="picture", ms=10000)
+        self.page("until", 30, id=number, phase="picture", ms=10000)
         time.sleep(1)
         state = self.page("state", id=number)
         fresh = self.lives(plain_card(f"fresh-{run}"))[1]

@@ -258,6 +258,15 @@ jobs:
         run: >-
           pnpm tauri build --ci --no-sign --bundles app --target aarch64-apple-darwin
           --config "$RUNNER_TEMP/nomadhub.json" -- --locked
+      # The check of an app for people has to tell this one from it, and by nothing but what the stand adds.
+      - name: The stand's app does not pass for an app for people
+        if: steps.changes.outputs.build != 'false'
+        run: |
+          app="$RUNNER_TEMP/upstream/target/aarch64-apple-darwin/release/bundle/macos/NomadHub.app"
+          if python3 tools/mac.py check-app "$app" "$RUNNER_TEMP/upstream/dist" 2> said.txt; then echo "it passed"; exit 1; fi
+          cat said.txt
+          for word in "no single list of bots" "nomadhouse.stand of the stand" "stand-no-bots of the stand" "CARDS_WITHOUT of the stand"; do grep -qF "$word" said.txt; done
+          if grep -vE "of the stand|no single list of bots" said.txt; then echo "and something else"; exit 1; fi
       - name: Build upstream's server and command line, unpatched
         if: steps.changes.outputs.build != 'false'
         run: |

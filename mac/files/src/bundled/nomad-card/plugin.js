@@ -3,12 +3,14 @@
 // everything that comes from the frame. Whatever goes wrong, the component throws and the app shows the message's
 // text and picture itself. Nothing of a card, not even its title or its error, reaches the page or a log.
 import cage from "./card-frame.js?raw";
-import { BOTS } from "./bots.js";
+import bots from "./bots.js";
+import { parseMediaTimeReply } from "../../features/messages/media-timecode";
 
 export const inject = ["react", "conversation", "relay"];
 
 const TAG_MAX = 32 * 1024;
 const HTML_MAX = 128 * 1024;
+const TITLE_MAX = 80;
 const LIVE_MAX = 6;
 const START_MS = 10_000;
 const WATCH_MS = 5000;
@@ -34,9 +36,9 @@ const only = (value, ...names) =>
 
 /** The card of a message, if one of `bots` signed it and every field is as the contract has it. The app has checked
  * the signature, and gives no `messageData` when somebody else's key signed the last edit. */
-export function readCard(message, bots = BOTS) {
+export function readCard(message, believed = bots.nomadCardBots) {
   const tag = message.messageData;
-  if (!tag || message.forward || !bots.includes(message.signerId ?? message.authorId)) return;
+  if (!tag || message.forward || !believed.includes(message.signerId ?? message.authorId)) return;
   if (tag.length > TAG_MAX || new TextEncoder().encode(tag).length > TAG_MAX) return;
   let data;
   try {
@@ -48,9 +50,20 @@ export function readCard(message, bots = BOTS) {
   const card = data.payload;
   if (!only(card, "title", "html", "size", "sha256", "picture", "heights") || !only(card.heights, "360", "720")) return;
   if (typeof card.title !== "string" || typeof card.html !== "string" || !whole(card.size, 1, HTML_MAX)) return;
+  if ([...card.title].length > TITLE_MAX) return;
   if (!hex(card.sha256) || !hex(card.picture) || !height(card.heights[360]) || !height(card.heights[720])) return;
   return card;
 }
+
+/** The picture of a card among the images of its message: the media server names a file by its sum. */
+export const isPicture = ({ picture }, { kind, url }) =>
+  kind === "image" && new URL(url).pathname.split("/").at(-1).split(".")[0] === picture;
+
+/** What the message says, without its card. The app's row has drawn the time of a reply to a video above us, so it takes
+ * that off the text by the same function. */
+export const textOf = (message) => ({
+  ...message, messageData: undefined, content: parseMediaTimeReply(message.content)?.content ?? message.content,
+});
 
 /** The HTML of a card. Throws unless it is exactly what the message says, and never holds much more than that:
  * the archive goes in by small pieces, since each may grow a thousandfold. */
@@ -114,7 +127,7 @@ const theme = () => {
 };
 
 export async function apply(ctx) {
-  if (!BOTS.length) return;
+  if (!bots.nomadCardBots.length) return;
   const { useEffect, useMemo, useRef, useState, createElement: h } = ctx.react;
   const { MessageBody } = ctx.conversation.ui;
   const Frame = ctx.reflect.get("ui")?.ScriptFrame;
@@ -146,13 +159,20 @@ export async function apply(ctx) {
     card.move("starts");
   };
 
-  function Card({ message, canOpen, open }) {
-    const data = cardOf(message);
-    const sum = data?.sha256;
+  // An edit keeps the row and may bring other HTML: then nothing of the card before it may stand under the new text. The
+  // same HTML under another text stays as it is, with its levers.
+  function Message(props) {
+    const data = cardOf(props.message);
+    if (!data) throw new Error("a card did not open");
+    return h(Card, { ...props, data, key: data.sha256 });
+  }
+
+  function Card({ message, data, canOpen, open }) {
+    const sum = data.sha256;
     const row = useRef(null);
     const [html, setHtml] = useState();
     const [phase, setPhase] = useState("waits");
-    const [failed, setFailed] = useState(!data);
+    const [failed, setFailed] = useState(false);
     const [room, setRoom] = useState(0);
     const [tall, setTall] = useState();
     const card = useRef(null);
@@ -201,8 +221,7 @@ export async function apply(ctx) {
         tell();
         next();
       };
-      // Another card in the same message is another code; `data` is of the same sum.
-    }, [sum]);
+    }, []);
 
     // A card that has not said it is ready in ten seconds is not going to.
     useEffect(() => {
@@ -216,7 +235,7 @@ export async function apply(ctx) {
       () => html && `const CARD=${JSON.stringify(html)},THEME=${JSON.stringify(theme())};\n${cage}`,
       [html, phase === "waits"],
     );
-    const text = useMemo(() => ({ ...message, messageData: undefined }), [message]);
+    const text = useMemo(() => textOf(message), [message]);
     // The app's boundary catches this and shows the text and the picture.
     if (failed) throw new Error("a card did not open");
 
@@ -296,8 +315,11 @@ export async function apply(ctx) {
   }
   for (const sum of gone) refused.add(sum);
   ctx.conversation.registerMessage({
-    id: "card", title: "Живая карточка", component: Card, ownsSurface: true,
-    matches: (message) => Boolean(cardOf(message)) && !refused.has(cardOf(message).sha256),
-    ownsAttachment: (message, { kind, url: address }) => kind === "image" && address.includes(cardOf(message).picture),
+    id: "card", title: "Живая карточка", component: Message, ownsSurface: true,
+    matches(message) {
+      const data = cardOf(message);
+      return Boolean(data) && !refused.has(data.sha256);
+    },
+    ownsAttachment: (message, attachment) => isPicture(cardOf(message), attachment),
   });
 }

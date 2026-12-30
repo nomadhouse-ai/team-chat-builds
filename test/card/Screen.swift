@@ -132,7 +132,7 @@ extension Runner {
     await Self.pause(3)
     let before = card.word, pid = process(card)
     if pid > 1 { kill(pid, SIGKILL) }
-    await wait(card, past: "live", 7)
+    guard await wait(card, past: "live", for: "busy-death") != nil else { return }
     say(["way": "busy-death", "before": before, "pid": pid > 1, "state": card.word])
     await shut(card)
   }
@@ -150,10 +150,10 @@ extension Runner {
     let loops = card("setTimeout(()=>{for(;;);},700)", "<!--once-->"), dies = "<p>a</p><!--dies once-->", other = "<p>a</p><!--other-->"
     var words: [String: String] = [:]
     for (name, html) in [("loops", loops), ("dies", dies)] {
-      guard let (card, _) = await begun(html, for: "once", same: true) else { return say(["way": "once", "state": "refused"]) }
+      guard let (card, _, _) = await begun(html, for: "once", same: true) else { return }
       let pid = process(card)
       if name == "dies", pid > 1 { kill(pid, SIGKILL) }
-      await wait(card, past: "live", 9)
+      guard await wait(card, past: "live", for: "once") != nil else { return }
       words[name] = card.word
       await shut(card)
       if pid > 1 { kill(pid, SIGKILL) }
@@ -166,7 +166,7 @@ extension Runner {
   private func unbegun() async {
     let html = "<p>a</p><!--unbegun-->"
     guard let card = open(html, same: true) else { return say(["way": "unbegun", "state": "refused"]) }
-    await wait(card, past: "opening", 12)
+    guard await wait(card, past: "opening", for: "unbegun") != nil else { return }
     let (word, pages) = (card.word, card.opened)
     await shut(card)
     let next = open(html, same: true)

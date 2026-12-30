@@ -1,13 +1,14 @@
 import UIKit
 import WebKit
 
-/// The screen of the card: what the app draws around it, what stands over it, and what the app is told of it. The stand
-/// has no finger here: it asks the window on what a press on "Готово" would fall, and calls `done()` as the button does.
-/// The presses themselves are in PHONE.md.
+/// The screen of the card: what the app draws around it, what stands over it, and what the app is told of it. The
+/// touches are made here (Finger.swift); those of a hand are in PHONE.md.
 extension Runner {
-  static let screen = ["bubble", "no-bubble", "over", "early", "answers", "name", "line", "busy-death", "once", "unbegun", "pickers"]
+  static let screen = ["bubble", "no-bubble", "over", "early", "answers", "name", "line", "busy-death", "once", "unbegun", "late", "typing", "pickers"] + wants.keys.map { "menus \($0)" }
 
   func look(_ what: String) async {
+    UIViewController.watch
+    UIViewController.windows = []
     let animated = UIView.areAnimationsEnabled // all of it as a person has it: a screen on its way is what may go wrong
     UIView.setAnimationsEnabled(true)
     switch what {
@@ -23,19 +24,22 @@ extension Runner {
     case "busy-death": await busyDeath()
     case "once": await once()
     case "unbegun": await unbegun()
-    default: for (kind, field) in pickers { await picker(kind, field) }
+    case "late": await late()
+    case "typing": await typing()
+    case "pickers": for (kind, field) in pickers { await picker(kind, field) }
+    default:
+      await menus(what, String(what.dropFirst("menus ".count)))
     }
     UIView.setAnimationsEnabled(animated)
   }
 
-  /// The screens over the stand's own, the card's first.
-  private func screens() -> [String] {
-    sequence(first: parent, next: \.presentedViewController).dropFirst().map { "\(type(of: $0))" }
-  }
+  /// The screens over the stand's own, the card's first. The card's does not tell what stands over it.
+  private func screens() -> [String] { (parent.presentedViewController.map { [$0] } ?? []).map { "\(type(of: $0))" } + above.map { "\(type(of: $0))" } }
+  private var above: [UIViewController] { UIViewController.windows.compactMap(\.one).filter { $0.presentingViewController != nil && $0 !== parent.presentedViewController } }
   /// Presses "Готово" and tells which screens are still there after five seconds.
   private func left(after card: Card) async -> [String] {
     card.done()
-    for _ in 0..<100 where parent.presentedViewController != nil { await Self.pause(0.05) }
+    for _ in 0..<100 where !screens().isEmpty { await Self.pause(0.05) }
     let left = screens()
     while parent.presentedViewController != nil { parent.dismiss(animated: false); await Self.pause(0.05) }
     return left
@@ -50,6 +54,7 @@ extension Runner {
   /// WebKit shows a small window with the card's words over the whole app, and nobody has to press anything for it.
   private func bubble(_ way: String, _ html: String) async {
     guard let (card, _) = await live(html, for: way) else { return }
+    card.touch()
     await Self.pause(0.7)
     let before = button(card)
     for _ in 0..<60 where screens().count < 2 { await Self.pause(0.1) }
@@ -62,6 +67,7 @@ extension Runner {
   private func over() async {
     guard let (card, _) = await live("<p>a</p>", for: "over") else { return }
     await Self.pause(0.7)
+    card.touch()
     card.navigationController?.present(UIViewController(), animated: true)
     await Self.pause(1)
     say(["way": "over", "state": card.word, "above": Array(screens().dropFirst()), "left": await left(after: card)])
@@ -158,8 +164,19 @@ extension Runner {
       await shut(card)
       if pid > 1 { kill(pid, SIGKILL) }
     }
+    // closed by a person before the app has given it up: the one is silent for two seconds by then, the other only slow
+    let cut = card("setTimeout(()=>{for(;;);},700)", "<!--cut-->")
+    let slow = card("setInterval(()=>{const t=Date.now();while(Date.now()-t<1500);},2500)", "<!--slow-->")
+    for (name, html, steps) in [("cut", cut, 3.0), ("slow", slow, 2.0)] {
+      guard let (card, _, _) = await begun(html, for: "once", same: true) else { return }
+      let pid = process(card), start = CACurrentMediaTime()
+      while card.word == "live", card.unansweredSteps < steps, CACurrentMediaTime() - start < 30 { await Self.pause(0.01) }
+      words[name] = "\(card.word) \(card.unansweredSteps)"
+      await shut(card)
+      if pid > 1 { kill(pid, SIGKILL) }
+    }
     say(["way": "once", "state": "closed", "ended": words, "loops again": await opens(loops), "dies again": await opens(dies),
-      "other": await opens(other), "other again": await opens(other)])
+      "cut again": await opens(cut), "slow again": await opens(slow), "other": await opens(other), "other again": await opens(other)])
   }
 
   /// WebKit did not start in time, so this card has done nothing: it may be opened again.
@@ -174,31 +191,121 @@ extension Runner {
     if let next { await shut(next) }
   }
 
-  /// What an honest card needs still opens. Nobody presses here, so WebKit is told that a field may open by itself.
-  private func picker(_ kind: String, _ field: String) async {
-    guard let (card, _) = await live("<style>select,input{width:300px;height:60px}</style>\(field)", for: kind), let web = card.web else { return }
-    await Self.pause(0.7)
-    let eager = Eager()
-    web.perform(NSSelectorFromString("_setInputDelegate:"), with: eager)
-    web.becomeFirstResponder()
-    if let frame = await eager.frame(in: web) {
-      _ = try? await web.evaluateJavaScript("document.querySelector('select,input').focus();1", in: frame, contentWorld: .page)
+  /// The system is slow to start WebKit: its process is held until the card has waited nine of its ten seconds, and for
+  /// three more once the pages began.
+  private func late() async {
+    for _ in 1...5 {
+      let html = Self.another("<p>a</p>")
+      guard let card = open(html, same: true) else { return say(["way": "late", "state": "refused"]) }
+      var pid = process(card)
+      while pid < 2, card.word == "opening" { await Self.pause(0.002); pid = process(card) }
+      if pid > 1 { kill(pid, SIGSTOP) }
+      let soon = card.opened == 0
+      while soon, card.word == "opening", card.unansweredSteps < 9 { await Self.pause(0.02) }
+      if pid > 1 { kill(pid, SIGCONT) }
+      while card.word == "opening", card.opened < 2 { await Self.pause(0.001) }
+      guard pid > 1, soon, card.opened == 2 else { await shut(card); continue }
+      kill(pid, SIGSTOP)
+      await Self.pause(3)
+      kill(pid, SIGCONT)
+      guard await wait(card, past: "opening", for: "late") != nil else { return }
+      let (word, pages) = (card.word, card.opened)
+      await shut(card)
+      let next = open(html, same: true)
+      say(["way": "late", "state": word, "pages": pages, "again": next != nil])
+      if let next { await shut(next) }
+      return
     }
-    for _ in 0..<60 where screens().count < 2 { await Self.pause(0.05) }
-    await Self.pause(0.5)
-    say(["way": kind, "state": card.word, "above": Array(screens().dropFirst()), "left": await left(after: card)])
+    say(["failed": "late", "reason": "WebKit was never caught before its first page"])
   }
-}
 
-private let pickers = [("select", "<select><option>one<option>two</select>"), ("date", "<input type=date>")]
+  /// A window of the system takes the first press on "Готово", so a card must not open the next by itself; two fields that
+  /// take the keyboard from each other keep the whole phone busy. One touch of the first field, then what a person does:
+  /// closes the window that came, and presses "Готово". The card goes on asking all the time.
+  private func menus(_ way: String, _ kind: String) async {
+    let html = card("let tries=0;i.onfocus=()=>{i.onfocus=null;setInterval(()=>{tries++;i.focus();s.focus();window.c?.focus()},\(kind == "text" ? 16 : 400))};window.tries=()=>tries",
+      "<style>p{display:none}body{margin:0}select,input{display:block;width:300px;height:60px}</style><input id=i>\(Self.wants[kind]!)")
+    guard let (card, _) = await live(html, for: way), let web = card.web, let window = web.window else { return }
+    await Self.pause(0.7)
+    UIViewController.asked = []
+    var keyboards = 0
+    let hear = NotificationCenter.default.addObserver(forName: UIResponder.keyboardWillShowNotification, object: nil, queue: nil) { _ in keyboards += 1 }
+    await Finger.tap(web.convert(CGPoint(x: 150, y: 30), to: nil), in: window)
+    await Self.pause(5)
+    let first = Array(screens().dropFirst())
+    await person(closes: self.above.last)
+    await Self.pause(3)
+    let next = Array(screens().dropFirst()), shown = UIViewController.asked
+    let before = keyboards
+    await Self.pause(2)
+    let more = UIViewController.asked.count - shown.count, lately = keyboards - before, tries = await inner(web, "tries()")
+    let state = card.word, falls = button(card).what
+    var presses = 0
+    while presses < 4, let bar = card.navigationController?.navigationBar, !(parent.presentedViewController?.isBeingDismissed ?? true) {
+      presses += 1
+      await Finger.tap(bar.convert(CGPoint(x: 50, y: bar.bounds.midY), to: nil), in: window)
+      await Self.pause(1)
+    }
+    NotificationCenter.default.removeObserver(hear)
+    say(["way": way, "state": state, "tries": tries, "first": first, "next": next, "shown": shown, "more": more, "keyboards": keyboards, "lately": lately, "presses": presses, "falls on": falls, "left": await left(after: card)])
+  }
+  static let wants = ["list": "<select id=s><option>one<option>two</select>", "many": "<select id=s multiple><option>one<option>two</select>",
+    "date": "<input id=s type=date>", "color": "<input id=s type=color>",
+    "list then color": "<select id=s><option>one<option>two</select><input id=c type=color>",
+    "many then color": "<select id=s multiple><option>one<option>two</select><input id=c type=color>",
+    "color then many": "<input id=s type=color><select id=c multiple><option>one<option>two</select>", "text": "<input id=s>"]
 
-/// Private calls of WebKit, and only here.
-@MainActor private final class Eager: NSObject {
-  @objc(_webView:decidePolicyForFocusedElement:) func policy(_ web: WKWebView, _ element: AnyObject) -> Int { 1 } // allow
-  @objc(_webView:focusShouldStartInputSession:) func start(_ web: WKWebView, _ element: AnyObject) -> Bool { true }
+  /// What a person does to a window over the card: pulls a sheet down, presses beside a small one.
+  private func person(closes one: UIViewController?) async {
+    guard let one, let window = one.viewIfLoaded?.window, let about = one.presentationController else { return }
+    let name = "\(type(of: one))", small = name.contains("ContextMenu") || name.contains("DatePicker")
+    if name.contains("DatePicker") { await Finger.tap(CGPoint(x: 200, y: window.bounds.height - 60), in: window) } else { one.dismiss(animated: !small) }
+    for _ in 0..<60 where one.presentingViewController != nil { await Self.pause(0.05) }
+    if !small { about.delegate?.presentationControllerDidDismiss?(about) }
+  }
+  /// Whether the keyboard is the card's.
+  private func focused(_ view: UIView) -> Bool { view.isFirstResponder || view.subviews.contains { focused($0) } }
+  /// A number that the card's own frame knows.
+  private func inner(_ web: WKWebView, _ js: String) async -> Int {
+    guard let frame = await frame(in: web) else { return -1 }
+    return (try? await web.evaluateJavaScript(js, in: frame, contentWorld: .page)) as? Int ?? -1
+  }
 
-  /// The frame of the card in the page around it.
-  func frame(in web: WKWebView) async -> WKFrameInfo? {
+  /// What an honest card needs still opens, at the first touch and at the next.
+  private func picker(_ kind: String, _ field: String) async {
+    guard let (card, _) = await live("<style>body{margin:0}select,input{display:block;width:300px;height:60px}</style>\(field)", for: kind),
+      let web = card.web, let window = web.window else { return }
+    await Self.pause(0.7)
+    var above: [[String]] = []
+    for _ in 1...2 {
+      await Finger.tap(web.convert(CGPoint(x: 150, y: 30), to: nil), in: window)
+      for _ in 0..<100 where screens().count < 2 { await Self.pause(0.05) }
+      await Self.pause(2.5) // the app looks at the card once a second
+      above.append(Array(screens().dropFirst()))
+      await person(closes: self.above.last)
+      await Self.pause(0.7)
+    }
+    say(["way": kind, "state": card.word, "above": above, "left": await left(after: card)])
+  }
+
+  /// A person types, and the card or the arrow over the keyboard takes them from field to field: no touch in between.
+  private func typing() async {
+    guard let (card, _) = await live("<style>body{margin:0}input{display:block;width:300px;height:40px}</style>" + String(repeating: "<input>", count: 18), for: "typing"),
+      let web = card.web, let window = web.window else { return }
+    await Self.pause(0.7)
+    await Finger.tap(web.convert(CGPoint(x: 150, y: 20), to: nil), in: window)
+    await Self.pause(1.5)
+    let before = focused(web)
+    for number in 1..<18 {
+      _ = await inner(web, "document.querySelectorAll('input')[\(number)].focus();1")
+      await Self.pause(0.3)
+    }
+    say(["way": "typing", "state": card.word, "before": before, "after": focused(web), "at": await inner(web, "[...document.querySelectorAll('input')].indexOf(document.activeElement)"),
+      "left": await left(after: card)])
+  }
+
+  /// The frame of the card in the page around it. A private call of WebKit, and only here.
+  private func frame(in web: WKWebView) async -> WKFrameInfo? {
     await withCheckedContinuation { done in
       let hear: @convention(block) (NSObject?) -> Void = { tree in
         let inner = (tree?.value(forKey: "childFrames") as? [NSObject])?.first
@@ -208,3 +315,5 @@ private let pickers = [("select", "<select><option>one<option>two</select>"), ("
     }
   }
 }
+
+private let pickers = [("select", "<select><option>one<option>two</select>"), ("date", "<input type=date>"), ("color", "<input type=color>"), ("many", "<select multiple><option>one<option>two</select>")]

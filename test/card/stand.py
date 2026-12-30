@@ -146,7 +146,7 @@ def copies(text, changes):
     # Only an extension in the same file can read the card's private count of unanswered steps.
     for file in files:
         files[file] += f"\nextension {Path(file).stem}: Card {{\n" + (
-            '  var word: String { "\\(state)" }\n  var unansweredSteps: Double { unanswered }\n}\n')
+            '  var word: String { "\\(state)" }\n  var unansweredSteps: Double { unanswered }\n  func touch() { touched = true }\n}\n')
     files["Copies.swift"] = "\n".join([
         "import UIKit", "typealias Opener = @MainActor (String, String, Bool, UIViewController, @escaping (Bool) -> Void) -> Card?",
         "@MainActor func opener(_ open: @escaping @MainActor (String, String, Bool, UIViewController, @escaping (Bool) -> Void) -> Void,",
@@ -177,7 +177,7 @@ def judge(lines, names):
         if state == "refused":
             wrong.append(("stand", f"{way}: refused"))
         if state not in line.get("ends", [state]):
-            when = f" after {line['opened']} pages, {line['took']} ms to open, {line['unanswered']:.1f} s unanswered" if "unanswered" in line else ""
+            when = f" after {line['opened']} pages, {line['took']} ms to open, {line['unanswered']:.1f} s unanswered, a process at {line['process']} ms" if "unanswered" in line else ""
             wrong.append(("ended", f"{way}: {state}{when}, expected {' or '.join(line['ends'])}"))
         if state == "live" and "opened" in line and (line["opened"], line["history"], line["url"]) != (2, 0, "about:blank"):
             wrong.append(("moved", f"{way}: {line['opened']} pages, history {line['history']}, at {line['url']}"))
@@ -185,6 +185,15 @@ def judge(lines, names):
     return wrong
 
 
+
+
+def calm(l):
+    return (l["state"] == "live" and l["tries"] >= 15 and len(l["shown"]) == (l["way"] != "menus text") and not l["next"]
+            and l["more"] == 0 and (l["keyboards"] <= 20 if l["way"] == "menus text" else l["lately"] == 0) and 1 <= l["presses"] <= 2 and not l["left"])
+
+
+WANTS = ("list", "many", "date", "color", "list then color", "many then color", "color then many", "text")  # what a card may ask the system for
+twice = lambda name: lambda l: l["state"] == "live" and [len(one) == 1 and name in one[0] for one in l["above"]] == [True, True] and not l["left"]
 nobody = lambda l: l["state"] == "cannot be taken" and l["heard"] is False and l["control"] is True
 REST = {
     "death": lambda l: l["before"] == "live" and l["pid"] and l["state"] == "silent" and l["took"] < 2000,
@@ -207,15 +216,24 @@ REST = {
     "line": lambda l: l["state"] == "live" and l["scrolled"] == 250 and l["still"] == l["moved"] and l["moved"][-1] > 250
         and any(100 < grey < 240 for grey in l["moved"]),
     "busy-death": lambda l: l["before"] == "live" and l["pid"] and l["state"] == "silent",
-    # a card that stopped answering, or whose process died, does not open a second time; any other does
-    "once": lambda l: l["ended"] == {"loops": "silent", "dies": "silent"} and (l["loops again"], l["dies again"]) == (False, False)
-        and l["other"] and l["other again"],
+    # a card that stopped answering, or whose process died, or that was closed when silent for two seconds, does not open
+    # a second time; any other does, one that was closed while it was busy for a second and a half too
+    "once": lambda l: l["ended"] == {"loops": "silent", "dies": "silent", "cut": "live 3.0", "slow": "live 2.0"}
+        and not (l["loops again"] or l["dies again"] or l["cut again"]) and l["slow again"] and l["other"] and l["other again"],
     "unbegun": lambda l: (l["state"], l["opened"], l["again"]) == ("silent", 0, True),
-    "select": lambda l: l["state"] == "live" and any("ContextMenu" in one for one in l["above"]) and not l["left"],
-    "date": lambda l: l["state"] == "live" and any("DatePicker" in one for one in l["above"]) and not l["left"],
+    # WebKit began at the end of the card's ten seconds and needs three more: the card is not to blame
+    "late": lambda l: (l["state"], l["pages"], l["again"]) == ("live", 2, True),
+    # one touch, then the card asks again and again: one window comes, and after it neither the next nor the keyboard
+    **{f"menus {kind}": calm for kind in WANTS},
+    "typing": lambda l: (l["state"], l["before"], l["after"], l["at"], l["left"]) == ("live", True, True, 17, []),
+    "select": twice("ContextMenu"),
+    "date": twice("DatePicker"),
+    "color": twice("ColorPicker"),
+    "many": twice("NavigationController"),
 }
-SCREEN = ("no-bubble", "over", "early", "answers", "name", "line", "busy-death", "once")
-FIELDS = ("select", "date")  # the group "pickers"
+SCREEN = ("no-bubble", "over", "early", "answers", "name", "line", "busy-death", "once", "late", "typing")
+MENUS = [f"menus {kind}" for kind in WANTS]
+FIELDS = ("select", "date", "color", "many")  # the group "pickers"
 
 
 def judge_the_rest(*ways, over=()):
@@ -348,6 +366,7 @@ class Simulator:
             env={**os.environ, "SIMCTL_CHILD_STAND_RUN": json.dumps(jobs)}, text=True,
             stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         stop = threading.Timer(limit, process.kill)
+        stop.daemon = True  # or a stand that fell would wait for it
         stop.start()
         other, line = [], {}
         for text in process.stdout:
@@ -379,6 +398,7 @@ def changes():
     return {
         "watched": [WATCHED],
         "a cage that lets bubbles through": BUBBLES,
+        "a card that may open a window untouched": [("guard touched, window?.presentingViewController == nil else { calm(); return false }", ""), ("DispatchQueue.main.async { [weak self] in\n      guard let self, !touched else { return }", "DispatchQueue.main.async { [weak self] in\n      guard let self, false else { return }")],
         "a WebKit that does not start": [("web.loadHTMLString(page(), baseURL: nil)", "")],
         **{f"without {name}": edits for name, (edits, *_) in SHUT.items()},
         **{name: edits for name, (edits, _, _) in SEEN.items()},
@@ -423,6 +443,10 @@ def plan():
         ("the card: death, twenty, sleep", "card", "death,again,nowhere,sleep", 0,
          judge_the_rest("death", "again", "nowhere", "nowhere-after-sleep", "sleep")),
         ("a bubble over the card", "a cage that lets bubbles through", "bubble,no-bubble", 0, judge_the_rest("bubble", over=("no-bubble",))),
+        ("the card: windows it was not touched for", "card", ",".join(MENUS), 0, judge_the_rest(*MENUS)),
+        ("a card that opens windows by itself", "a card that may open a window untouched", "menus many,menus date", 0,  # the others take minutes on iOS 26
+         lambda lines, names: [("blind", f"closes as it should: {line}") for line in lines if line.get("way", "").startswith("menus") and calm(line)]
+         or [one for one in judge(lines, names) if one[0] in ("cut", "stand")]),
         ("a card that never began opens again", "a WebKit that does not start", "unbegun", 0, judge_the_rest("unbegun")),
         ("the card: the screen around it", "card", ",".join([*SCREEN, "pickers"]), 0, judge_the_rest(*SCREEN, *FIELDS)),
         *((f"without {name}", f"without {name}", "img,preconnect", 0, shut(state, pages)) for name, (_, state, pages) in SHUT.items()),

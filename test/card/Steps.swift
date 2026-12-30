@@ -34,10 +34,17 @@ final class Steps: UIViewController {
       ("10 Address", { [unowned self] in await sum(["nowhere"]) }),
       ("11 Sleep", { [unowned self] in await sum(["sleep"]) }),
       ("12 Bubble", { [unowned self] in
-        await watch(card("i.setCustomValidity('Sample words');setTimeout(()=>{i.reportValidity();requestAnimationFrame(()=>{})},1500)", "<div style='height:180px'></div><input id=i value=x>"), on: Self.bubble)
+        await watch(card("i.setCustomValidity('Sample words');addEventListener('touchstart',()=>setTimeout(()=>{i.reportValidity();requestAnimationFrame(()=>{})},1500),{once:true})", "<div style='height:180px'></div><input id=i value=x>"), on: Self.bubble)
       }),
       ("13 Fields", { [unowned self] in
-        await watch("<style>select,input{display:block;margin:20px;width:260px;height:60px;font-size:20px}</style><select><option>one<option>two</select><input type=date>")
+        await watch("<style>select,input{display:block;margin:20px;width:260px;height:60px;font-size:20px}</style><select><option>one<option>two</select><input type=date><input type=color><select multiple><option>one<option>two</select>")
+      }),
+      ("14 Windows by themselves", { [unowned self] in
+        for field in ["<select id=s><option>one<option>two</select>", "<input id=s type=date>", "<input id=s type=color>", "<select id=s multiple><option>one<option>two</select>"] {
+          await watch(card("i.onfocus=()=>{i.onfocus=null;setTimeout(()=>s.focus(),300)};s.onblur=()=>{i.focus();setTimeout(()=>s.focus(),50)}",
+            "<style>select,input{display:block;margin:20px;width:260px;height:60px;font-size:20px}</style><input id=i>\(field)"))
+        }
+        await watch(card("let n=0;i.onfocus=()=>{i.onfocus=null;setInterval(()=>(n++%2?i:s).focus(),16)}", "<input id=i><input id=s>"))
       }),
     ]
     let buttons = UIStackView()

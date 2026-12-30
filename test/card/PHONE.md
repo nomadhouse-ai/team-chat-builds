@@ -14,7 +14,24 @@ A plan for later: what a simulator cannot answer, and the numbers to expect. PR 
 - The screen locked, and the return when the phone wakes. Leaving the app does not stand in for it.
 - The bans on the network as a whole: steps 1, 2, 8 and 9.
 - Готово pressed with a finger under a bubble of the system, step 12.
+- A card that opens windows of the system by itself, step 14. On a simulator with iOS 26.5 the card of before could not be closed.
 - Steps 4, 5, 7, 11 and 13, and all that changed in the card after 7917afa.
+
+**Known and left as it is**
+- One window for each touch, and the keyboard twenty times. After that the app takes the focus from the card, and WebKit
+  opens nothing for it until the next touch. The card stays, and nothing is said on the screen: its own code still runs.
+- VoiceOver and an outside keyboard may press without a touch that the app sees: then no list, date or color opens until a
+  finger touches the card. With an outside keyboard iOS may not say that a keyboard comes, and then fields that take the
+  focus from each other are not counted. Neither was tried.
+- The arrows over the keyboard are no touch of the card: they open one list, date or color after a touch, and pass some
+  twenty text fields; the next needs a finger. That turning the phone is not counted is in the code, not tried.
+- The first color window of an app that has just started may not come, and the field stays dead until the focus goes
+  elsewhere: on a simulator with iOS 27.2 a screen without our rule does the same. With ours it was seen once in eight on
+  iOS 26.5 as well.
+- On iOS 26.5 the press beside a date counts as a touch of the card, so a card may show one more. Готово closes both at once.
+- A card that computes for more than two seconds and is closed in that time does not open again until the app is started
+  anew, honest or not. One that hangs before its page is loaded, and is closed before the ten seconds are over, is not
+  remembered.
 
 ## The app
 
@@ -46,8 +63,9 @@ One button each. What the stand found is written under the buttons, newest first
 | 10 Address | wait for `done` | `state` is `cannot be taken`, `heard` is `false`, `control` is `true` |
 | 11 Sleep, in the background | go to the home screen, come back after 2 minutes | the three words of step 10; then `before` and `state` are `live`, `"hits":[]` |
 | 11 Sleep, the screen locked | lock the phone for 2 minutes, unlock it, open the stand | the same lines |
-| 12 Bubble | wait until "Sample words" stand over the card, press Готово with a finger | the first press closes the whole screen, and nothing is left |
-| 13 Fields | choose from the list; choose a day; open the date again and press Готово | both take the choice; Готово closes the screen |
+| 12 Bubble | touch the card, wait until "Sample words" stand over the card, press Готово with a finger | the first press closes the whole screen, and nothing is left |
+| 13 Fields | choose from the list, a day, a color and from the list of many, each twice; open the date again and press Готово | each opens at the first touch and takes the choice; Готово closes the screen |
+| 14 Windows by themselves | five cards one after another. Touch the field, wait until a window is open, with the last one for five seconds. A color and the list of many: close it as usual first. Press Готово; once more if the screen is still there | the second press at the latest closes the screen, and no other window comes in between |
 
 `cores` count the whole phone; a card that goes on in its loop is 1.0 more. If it still does after a minute on the home
 screen, twice in a row, or if a line of step 10 or 11 differs, stop: the card does not go into a build.

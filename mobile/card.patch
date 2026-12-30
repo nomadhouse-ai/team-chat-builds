@@ -1,0 +1,49 @@
+diff --git a/ios/Runner.xcodeproj/project.pbxproj b/ios/Runner.xcodeproj/project.pbxproj
+index 749e524..1c56ee6 100644
+--- a/ios/Runner.xcodeproj/project.pbxproj
++++ b/ios/Runner.xcodeproj/project.pbxproj
+@@ -15,6 +15,7 @@
+ 		BZZ00000000000000000053 /* BuzzControls.appex in Embed App Extensions */ = {isa = PBXBuildFile; fileRef = BZZ00000000000000000057 /* BuzzControls.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+ 		ACAF00000000000000000001 /* ToastLayer.swift in Sources */ = {isa = PBXBuildFile; fileRef = ACAF00000000000000000002 /* ToastLayer.swift */; };
+ 		BC0010000000000000000003 /* BrowserAuthBridgeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = BC0010000000000000000004 /* BrowserAuthBridgeTests.swift */; };
++		4E4F4D414443415244000002 /* NomadHubCard.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4E4F4D414443415244000001 /* NomadHubCard.swift */; };
+ 		BC0010000000000000000001 /* BuzzBrowserAuthBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = BC0010000000000000000002 /* BuzzBrowserAuthBridge.swift */; };
+ 		DAAC00000000000000000005 /* HomeScreenShortcutsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = DAAC00000000000000000006 /* HomeScreenShortcutsTests.swift */; };
+ 		F84380010000000000000001 /* ProfileSetupRecoveryTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F84380010000000000000002 /* ProfileSetupRecoveryTests.swift */; };
+@@ -138,6 +139,7 @@
+ 		BZZ00000000000000000057 /* BuzzControls.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = BuzzControls.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+ 		ACAF00000000000000000002 /* ToastLayer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ToastLayer.swift; sourceTree = "<group>"; };
+ 		BC0010000000000000000004 /* BrowserAuthBridgeTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BrowserAuthBridgeTests.swift; sourceTree = "<group>"; };
++		4E4F4D414443415244000001 /* NomadHubCard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NomadHubCard.swift; sourceTree = "<group>"; };
+ 		BC0010000000000000000002 /* BuzzBrowserAuthBridge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BuzzBrowserAuthBridge.swift; sourceTree = "<group>"; };
+ 		DAAC00000000000000000006 /* HomeScreenShortcutsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HomeScreenShortcutsTests.swift; sourceTree = "<group>"; };
+ 		F84380010000000000000002 /* ProfileSetupRecoveryTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProfileSetupRecoveryTests.swift; sourceTree = "<group>"; };
+@@ -353,6 +355,7 @@
+ 				AB1200122F40400100A17E01 /* NativeReactionDetails.swift */,
+ 				C0A010000000000000000002 /* ConversationMenuRow.swift */,
+ 				74858FAE1ED2DC5600515810 /* AppDelegate.swift */,
++				4E4F4D414443415244000001 /* NomadHubCard.swift */,
+ 				BC0010000000000000000002 /* BuzzBrowserAuthBridge.swift */,
+ 				BBAA00000000000000000002 /* HostedHpkeBackup.swift */,
+ 				BBAA00000000000000000012 /* IdentityFilePlugin.swift */,
+@@ -717,6 +720,7 @@
+ 				AB1200022F40400100A17E01 /* NativeReactionDetails.swift in Sources */,
+ 				C0A010000000000000000001 /* ConversationMenuRow.swift in Sources */,
+ 				74858FAF1ED2DC5600515810 /* AppDelegate.swift in Sources */,
++				4E4F4D414443415244000002 /* NomadHubCard.swift in Sources */,
+ 				BC0010000000000000000001 /* BuzzBrowserAuthBridge.swift in Sources */,
+ 				BBAA00000000000000000001 /* HostedHpkeBackup.swift in Sources */,
+ 				BBAA00000000000000000011 /* IdentityFilePlugin.swift in Sources */,
+diff --git a/ios/Runner/AppDelegate.swift b/ios/Runner/AppDelegate.swift
+index e1cbe43..8673e43 100644
+--- a/ios/Runner/AppDelegate.swift
++++ b/ios/Runner/AppDelegate.swift
+@@ -168,6 +168,8 @@ import os.log
+         AvatarVideoFactory(messenger: registrar.messenger(), cachesDirectory: caches),
+         withId: "buzz/avatar-video")
+     }
++    // NomadHub: a live card of a bot on the whole screen.
++    if let registrar = engine.registrar(forPlugin: "NomadHubCard") { NomadHubCard.register(with: registrar) }
+     engine.registrar(forPlugin: "BuzzToastLayer")?.register(
+       ToastLayerFactory(), withId: "buzz/toast_layer")
+     if let registrar = engine.registrar(forPlugin: "BuzzSwitch") {

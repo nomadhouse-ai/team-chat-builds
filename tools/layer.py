@@ -223,9 +223,11 @@ def apply(tree, layer, tests_only=False, platform=None):
         path = target(name)
         if path is not None and not path.is_file():
             problems.append(f"{name}: no such file upstream")
+    # A one-pass apply creates the same folders as apply-tests followed by apply.
+    added_folders = {(tree / name).parent for name in added}
     for name in spec["new"]:
         path = target(name)
-        if path is not None and (path.exists() or not path.parent.is_dir()):
+        if path is not None and (path.exists() or (not path.parent.is_dir() and path.parent not in added_folders)):
             problems.append(f"{name}: upstream has this file now, or lost its folder")
     for folder in spec["folders"]:
         path = target(folder)

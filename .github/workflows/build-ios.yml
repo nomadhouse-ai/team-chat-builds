@@ -28,6 +28,33 @@ jobs:
       - run: test/mac.test
       - run: test/watch.test
 
+  # On a machine of its own, where no upstream code ever runs.
+  card:
+    needs: layer
+    runs-on: xcode-27
+    timeout-minutes: 75
+    permissions:
+      contents: read
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Does this change touch the phone app?
+        id: changes
+        run: |
+          build=$(python3 tools/affected.py phone)
+          echo "build=$build" >> "$GITHUB_OUTPUT"
+      - name: Attack the live card on a simulator
+        if: steps.changes.outputs.build != 'false'
+        run: |
+          # The stand is a name server for card.test, so it also sees a name that is only looked up.
+          sudo mkdir -p /etc/resolver
+          printf 'nameserver 127.0.0.1\nport 45399\ntimeout 1\n' | sudo tee /etc/resolver/card.test
+          python3 -Iu test/card/stand.py
+
   build:
     needs: layer
     runs-on: xcode-27
@@ -145,7 +172,7 @@ jobs:
           compression-level: 0
 
   attest:
-    needs: build
+    needs: [build, card]
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 10

@@ -1,0 +1,33 @@
+diff --git a/lib/features/channels/channel_detail_page.dart b/lib/features/channels/channel_detail_page.dart
+--- a/lib/features/channels/channel_detail_page.dart
++++ b/lib/features/channels/channel_detail_page.dart
+@@ -42,6 +42,7 @@
+ import 'package:flutter/rendering.dart' show ScrollCacheExtent, ScrollDirection;
+ import 'package:flutter/services.dart';
+ import 'package:flutter_hooks/flutter_hooks.dart';
++import 'package:buzz/nomadhub/card.dart';
+ import 'package:hooks_riverpod/hooks_riverpod.dart';
+ import 'package:buzz/shared/theme/buzz_icons.dart';
+ import 'package:scrollable_positioned_list/scrollable_positioned_list.dart';
+diff --git a/lib/features/channels/channel_detail_page/message_bubble.dart b/lib/features/channels/channel_detail_page/message_bubble.dart
+--- a/lib/features/channels/channel_detail_page/message_bubble.dart
++++ b/lib/features/channels/channel_detail_page/message_bubble.dart
+@@ -441,16 +441,18 @@
+                                               context,
+                                               pubkey,
+                                               names:
+                                                   channelIdentityNamesProvider(
+                                                     currentChannelId,
+                                                   ),
+                                             ),
+                                       ),
+                                     ),
+                                   ),
++                                  ?cardButton(ref, message, currentChannelId,
++                                    live: isMember && readAllMessages != null),
+                                 ],
+                               ),
+                             ),
+                           ),
+                         ],
+                       ),

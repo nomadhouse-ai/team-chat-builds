@@ -16,10 +16,11 @@ PATTERNS = {
 
 
 # Upstream's identifier from before 1.0 reads like a machine name, and our patches quote it.
-# This machine's own loopback address names no server.
+# This machine's own loopback address names no server. Nor does the one after it, which no machine has: the live card
+# on the iPhone sends there what must reach nobody (NomadHubCard.swift). Only these two.
 # One Android library has a four-part version, which Gradle's list names.
 HARMLESS = (
-    r"dev\.local\.buzz\.foundation|(?<![\w.])127\.0\.0\.1(?![\w.])"
+    r"dev\.local\.buzz\.foundation|(?<![\w.])127\.0\.0\.[12](?![\w.])"
     r'|name="annotations" version="4\.1\.1\.4"'
 )
 

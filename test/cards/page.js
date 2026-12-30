@@ -117,12 +117,20 @@ export default async function ({ ctx, createRoot, send, args: { do: what, ...arg
       place: ({ id }) => ({ feed: rect(feed()), top: feed().scrollTop, box: state(id).box }),
       find: async ({ id }) => { await find(id); return true; },
       put: async ({ id, part = 0.3 }) => {
-        await find(id);
-        for (let turn = 0; turn < 5; turn++) {
-          const list = feed();
-          list.scrollTop += rect(card(id) ?? row(id)).top - rect(list).top - list.clientHeight * part;
+        // The feed measures rows as they come in, moves the others by that, and may take ours out of the page again. So it
+        // is there only when it has stood in its place for half a second.
+        let off;
+        for (let still = 0, turn = 0; still < 5; turn++) {
+          if (turn > 100) throw new Error(`the row does not come to its place: ${off} px off`);
+          await find(id);
+          const list = feed(), was = list.scrollTop;
+          off = Math.round(rect(card(id) ?? row(id)).top - rect(list).top - list.clientHeight * part);
+          list.scrollTop += off;
+          // At an end of the feed there is no more way to go.
+          still = Math.abs(list.scrollTop - was) < 1 ? still + 1 : 0;
           await pause(100);
         }
+        await find(id);
         return { feed: rect(feed()), top: feed().scrollTop, box: rect(card(id) ?? row(id)) };
       },
       shorter: ({ id, by }) => { const at = card(id); at.style.height = `${at.offsetHeight - by}px`; return at.offsetHeight; },
@@ -132,11 +140,14 @@ export default async function ({ ctx, createRoot, send, args: { do: what, ...arg
           for (let at = 0; at <= 20; at++) { list.scrollTop = (turn % 2 ? at : 20 - at) / 20 * list.scrollHeight; await pause(60); count(); }
         return { most, height: list.scrollHeight };
       },
-      // Where a row stands on the screen while the card above it comes to life.
-      watch: ({ id }) => {
-        const tops = [];
-        const end = performance.now() + 4000;
-        const look = () => { const at = row(id); if (at) tops.push(Math.round(rect(at).top)); if (performance.now() < end) requestAnimationFrame(look); else send({ type: "watched", tops: [...new Set(tops)] }); };
+      // How far a row stands from the card above it, from the card's start until it has lived for a while.
+      watch: ({ above, id }) => {
+        const gaps = new Set(), phases = new Set(), end = performance.now() + 9000;
+        const look = () => {
+          const phase = card(above)?.dataset.nomadCard, at = row(id);
+          if (at && phase && phase !== "waits") { phases.add(phase); gaps.add(Math.round(rect(at).top - rect(row(above)).top)); }
+          if (performance.now() < end) requestAnimationFrame(look); else send({ type: "watched", gaps: [...gaps], phases: [...phases] });
+        };
         look();
         return true;
       },

@@ -841,12 +841,12 @@ class Stand(mac_net.Record):
         time.sleep(2)
         # Far enough for the row to leave the page, then back: it comes to life again under our eyes.
         self.page("sweep", 60, turns=1)
-        self.page("put", id=card, part=0.2)
         since = time.time()
-        self.page("watch", id=after)
-        seen = self.page.wait("watched", since, 15)
-        tops = seen and seen[1]["tops"]
-        self.row("U-704 the message under a card stays where it is", tops and max(tops) - min(tops) <= 1, tops=tops)
+        self.page("watch", above=card, id=after)
+        self.page("put", id=card, part=0.2)
+        seen = self.page.wait("watched", since, 20)
+        gaps, phases = (seen[1]["gaps"], seen[1]["phases"]) if seen else ([], [])
+        self.row("U-704 the message under a card stays where it is", gaps and max(gaps) - min(gaps) <= 1 and phases == ["starts", "lives"], gaps=gaps, phases=phases)
 
     def themes(self):
         """The theme changes and the levers stay."""

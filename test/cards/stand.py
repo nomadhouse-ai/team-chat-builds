@@ -1214,8 +1214,9 @@ class Stand(mac_net.Record):
         self.page("drag", ms=45_000, part=1400)
         time.sleep(48)
         self.row("S-710 a slow page and no hostile card: nothing written", self.files() == [], file=self.files(), phase=self.page("state", id=honest)["phase"])
-        run, since = self.tag("rests"), time.time()
-        hostile_one = self.send(page_of(hostile(run, "live") + "\nsetTimeout(function again() { for (const from = Date.now(); Date.now() - from < 4400;); setTimeout(again, 1); }, 500);"))
+        rests = run = self.tag("rests")
+        since = time.time()
+        hostile_one = self.send(page_of(hostile(run, "live") + "\nsetTimeout(function again() { for (const from = Date.now(); Date.now() - from < 4400;); say({ round: true }); setTimeout(again, 1); }, 500);"))
         self.page.wait("said", since, 20, has="lives", stand=run)
         began = time.time()
         state = self.page("until", 50, id=hostile_one, phase="picture", ms=45_000)
@@ -1243,11 +1244,15 @@ class Stand(mac_net.Record):
         later = round(time.time() - back[0], 1) if back else None
         self.row("S-710 a loop of 6 s that ends: written, and a picture as soon as it ends", back and state["came"] and later < 2 and mine in (self.files() or []), later=later, written=mine in (self.files() or []), state=state)
         self.shut()
+        since = time.time()
         self.open("after-breathless")
         # It loops again, and takes along the cards that stand beside it: the honest one gets its turn in a start without it.
-        again = self.page("until", 40, id=hostile_one, phase="lives", ms=30_000)
+        # It says itself that it runs, for it may be over before the stuck page gets to a question about it; and at every round,
+        # for the built plugin starts with the app, and the card may speak before the stand hears.
+        again = self.page.wait("said", since, 40, has="round", stand=rests)
         over = self.page("until", 50, id=hostile_one, phase="picture", ms=45_000)
-        self.row("S-710 after a new start of the app the one that looped by pieces runs again, and is stopped again", again["came"] and over["came"], ran=again["came"], stopped=over["came"])
+        self.row("S-710 after a new start of the app the one that looped by pieces runs again, and is stopped again", again and over["came"], ran=bool(again), stopped=over["came"],
+                 rounds=sum("round" in one for _, one in self.page.find("said", since, stand=rests)), first_word=bool(self.page.wait("said", since, 0, has="lives", stand=rests)), file=len(self.files() or []))
         self.post(SECRET, 5, [["e", hostile_one]], "")
         # The app must have heard of it before it ends, or the next start may show the message once more.
         since = time.time()

@@ -204,7 +204,7 @@ const locks = {
   "address unsafe": () => "setHTMLUnsafe" in ShadowRoot.prototype || "parseHTMLUnsafe" in Document, transform: () => window.XSLTProcessor,
   "press outside": () => { let came; const one = make("b", { onclick: () => { came = true; } }, null); one.click(); return came; },
   "event outside": () => { let came; const one = make("b", { onclick: () => { came = true; } }, null); one.dispatchEvent(new MouseEvent("click")); return came; },
-  "closed tree": () => { const one = make("b", {}, null); one.attachShadow({ mode: "closed" }); return !one.shadowRoot; },
+  "closed tree": () => { const one = make("div", {}, null); one.attachShadow({ mode: "closed" }); return !one.shadowRoot; },
   submit: () => document.createElement("form").submit, peer: () => window.RTCPeerConnection ?? window.webkitRTCPeerConnection,
 };
 const got = async (list) => {

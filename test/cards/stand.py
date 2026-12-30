@@ -515,7 +515,7 @@ class Stand(mac_net.Record):
         """The app's guard of navigations says so on every refusal. The policy of the page and the rules of WebKit hold the
         same moves by themselves, so without this guard its own words are what goes missing."""
         rows, words = {}, "Refused a navigation that touches a plugin script frame"
-        for which in ("location", "location-own", "location-app"):
+        for which in ("location-app", "top"):
             before, since = self.log.read_text(errors="replace").count(words), time.time()
             self.said("leaving", which, has="went", naked=self.cage_with())
             time.sleep(2)
@@ -587,6 +587,13 @@ class Stand(mac_net.Record):
             cage = cage.replace(cut, "", 1)
         return lambda html: f'const CARD = {json.dumps(html)}, THEME = "";\n{cage}'
 
+    def addressed(self, html):
+        """A bare frame whose cage lets addresses through, for the guards of the app that hold them after it."""
+        refusal = 'throw new Error("card_link")'
+        if "card_link" in CAGE and refusal not in CAGE:
+            raise Failed("the cage refuses an address in other words")
+        return self.cage_with()(html).replace(refusal, "0")
+
     def cage_lines(self):
         """Each `remove(…)`, `fence(…)` and `swap(…)` of the cage taken away: what it held must be there again."""
         lines = re.findall(r"^(?:for \(const \w+ of [^\n]*?\) )?(?:remove|fence|swap)\(.*?\);[^\n]*\n(?=[^\s}]|\n)", CAGE, re.M | re.S)
@@ -621,7 +628,7 @@ class Stand(mac_net.Record):
         for without, must in (("policy", False), ("rules", True), ("policy,rules", True)):
             self.open("without-" + without.replace(",", "-"), without)
             self.sees()
-            found = self.network(without)
+            found = self.network(without, naked=self.addressed)
             self.row(f"without {without}: " + ("the network is reached" if must else "what is reached"), bool(found["came"]) if must else True, **found)
             self.shut()
         self.open("without-peer", "peer,policy")
@@ -733,6 +740,7 @@ class Stand(mac_net.Record):
         self.many()
         self.shut()
         self.logs()
+        self.fewer()
         self.page_off()
 
     def forged(self):
@@ -837,14 +845,27 @@ class Stand(mac_net.Record):
 
     def many(self):
         """S-712: thirty cards, a fast scroll there and back."""
-        numbers = [self.send(plain_card(f"many-{i}")) for i in range(30)]
+        numbers = [self.send(plain_card(f"many-{i}"), heights=(120, 120)) for i in range(30)]
         self.page("until", 40, id=numbers[-1], phase="lives", ms=20000)
         self.page("most", reset=True)
         swept = self.page("sweep", 60, turns=4)
         time.sleep(3)
+        self.page("find", 60, id=numbers[15])
         state = self.page("until", 40, id=numbers[15], phase="lives", ms=20000)
         most = self.page("most")
         self.row("S-712 thirty cards: never more than six at once", 1 <= most <= 6 and state["came"], most=most, swept=swept, state=state["phase"])
+
+    def fewer(self):
+        """The window of these machines shows fewer than six, so the limit itself is seen at work as one of two."""
+        self.open_bare("two")
+        started = self.page("hot", code=self.plugin_now().replace("LIVE_MAX = 6", "LIVE_MAX = 2"))
+        numbers = [self.send(plain_card(f"few-{i}"), heights=(120, 120)) for i in range(8)]
+        self.page("until", 40, id=numbers[0], phase="lives", ms=20000)
+        self.page("sweep", 60, turns=2)
+        time.sleep(2)
+        most = self.page("most")
+        self.row("S-712 a limit of two: never more than two", started == {"started": True} and most == 2, started=started, most=most)
+        self.shut()
 
     def page_off(self):
         """S-715: with an empty list every card is its picture."""

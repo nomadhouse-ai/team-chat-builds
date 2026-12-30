@@ -13,13 +13,15 @@
   },
 
   "new": [
-    "ios/Flutter/AppOverrides.xcconfig"
+    "ios/Flutter/AppOverrides.xcconfig",
+    "ios/Runner/NomadHubCard.swift"
   ],
 
   "patches": [
     "tests.patch",
     "nomadhub.patch",
-    "media-origins.patch"
+    "media-origins.patch",
+    "card.patch"
   ],
 
   "tests": [
@@ -189,6 +191,7 @@
     "extensions": ["NotificationService", "ShareExtension", "Widgets"],
     "compiled_in": {
       "Frameworks/App.framework/App": ["https://push.nomadhouse.ai", "https://admin.nomadhouse.ai"],
+      "Buzz": ["sha256-mCMfcWCxfJLZpq745C0dovRQ/zsujuD3f7KC57Hb+X8="],
       "PlugIns/NotificationService.appex/NotificationService": [
         "cdcb0acaef06a8f9ef3afdadf5553d130ca94d04b52204b6e608710ff2614b95"
       ]

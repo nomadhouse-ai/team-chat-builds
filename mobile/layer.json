@@ -14,14 +14,18 @@
 
   "new": [
     "ios/Flutter/AppOverrides.xcconfig",
-    "ios/Runner/NomadHubCard.swift"
+    "ios/Runner/NomadHubCard.swift",
+    "lib/nomadhub/card.dart",
+    "test/nomadhub/card_test.dart"
   ],
 
   "patches": [
     "tests.patch",
     "nomadhub.patch",
     "media-origins.patch",
-    "card.patch"
+    "card.patch",
+    "card-feed.patch",
+    "card-thread.patch"
   ],
 
   "tests": [
@@ -32,7 +36,8 @@
   ],
 
   "settings": [
-    "ios/BuzzPushKit/Sources/BuzzPushKit/NomadHubQuietSender.swift"
+    "ios/BuzzPushKit/Sources/BuzzPushKit/NomadHubQuietSender.swift",
+    "lib/nomadhub/card_bots.dart"
   ],
 
   "replace": {

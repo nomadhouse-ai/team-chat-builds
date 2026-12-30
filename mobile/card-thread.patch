@@ -1,0 +1,33 @@
+diff --git a/lib/features/channels/thread_detail_page.dart b/lib/features/channels/thread_detail_page.dart
+--- a/lib/features/channels/thread_detail_page.dart
++++ b/lib/features/channels/thread_detail_page.dart
+@@ -18,6 +18,7 @@
+ import 'package:flutter/rendering.dart' show RenderViewport;
+ import 'package:flutter/semantics.dart' show OrdinalSortKey;
+ import 'package:flutter_hooks/flutter_hooks.dart';
++import 'package:buzz/nomadhub/card.dart';
+ import 'package:hooks_riverpod/hooks_riverpod.dart';
+ import 'package:buzz/shared/theme/buzz_icons.dart';
+ import 'package:scrollable_positioned_list/scrollable_positioned_list.dart';
+diff --git a/lib/features/channels/thread_detail_page/thread_message.dart b/lib/features/channels/thread_detail_page/thread_message.dart
+--- a/lib/features/channels/thread_detail_page/thread_message.dart
++++ b/lib/features/channels/thread_detail_page/thread_message.dart
+@@ -420,16 +420,18 @@
+                                             showUserProfileSheet(
+                                               context,
+                                               pubkey,
+                                               names:
+                                                   channelIdentityNamesProvider(
+                                                     channelId,
+                                                   ),
+                                             ),
+                                       ),
+                                     ),
++                                    ?cardButton(ref, message, channelId,
++                                      live: isMember && readAllMessages != null, thread: true),
+                                   ],
+                                 ),
+                               ),
+                             ),
+                           ],
+                         ),

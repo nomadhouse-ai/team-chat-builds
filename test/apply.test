@@ -154,6 +154,10 @@ class Apply(Temp):
         "ios/BuzzPushKit/Sources/BuzzPushKit/BuzzNotificationAvatarLoader.swift": "isReadyAvatarURL",
         "ios/Runner/AppDelegate.swift": "NomadHubCard.register(with: registrar)",
         "ios/Runner.xcodeproj/project.pbxproj": "NomadHubCard.swift in Sources",
+        "lib/features/channels/channel_detail_page.dart": "import 'package:buzz/nomadhub/card.dart'",
+        "lib/features/channels/thread_detail_page.dart": "import 'package:buzz/nomadhub/card.dart'",
+        "lib/features/channels/channel_detail_page/message_bubble.dart": "?cardButton(ref, message, currentChannelId,",
+        "lib/features/channels/thread_detail_page/thread_message.dart": "?cardButton(ref, message, channelId,",
         "ios/BuzzPushKit/Sources/BuzzPushKit/BuzzNotificationDownload.swift": "transfer.followRedirects",
         "lib/features/channels/agent_activity/transcript_item_widget.dart": "imageBuilder: _transcriptImage",
         "lib/features/channels/message_content.dart": "auth.allowsAutomaticMedia(imageUrl)",
@@ -237,6 +241,14 @@ class Apply(Temp):
         self.assertEqual(rest.returncode, 0, rest.stderr)
         for name, text in self.PATCHED.items():
             self.assertIn(text, (self.tree / name).read_text())
+
+    def test_one_pass_creates_the_folders_shared_with_settings_and_tests(self):
+        for folder in ("lib/nomadhub", "test/nomadhub"):
+            (self.tree / folder).rmdir()
+        result = self.apply()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for name in ("lib/nomadhub/card.dart", "test/nomadhub/card_test.dart"):
+            self.assertTrue((self.tree / name).is_file())
 
     def test_changed_line_beside_a_patch_names_the_file_and_changes_nothing(self):
         checked = set()

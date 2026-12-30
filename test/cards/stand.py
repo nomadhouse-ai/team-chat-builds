@@ -836,7 +836,10 @@ class Stand(mac_net.Record):
         took = self.page("times")
         took = sorted(took[number] for number in numbers if took.get(number) is not None)
         self.row("SC-704 a card lives within 1 s, 19 of 20", len(took) == 20 and took[18] <= 1000, middle=took[10] if len(took) > 10 else None, p95=took[18] if len(took) > 18 else None, all=took)
+        # Events of one second have no order of their own.
+        time.sleep(1.1)
         card = self.send(self.sample("jump"), heights=self.tall)
+        time.sleep(1.1)
         after = self.post(SECRET, 9, [], "The message under the card")
         time.sleep(2)
         # Far enough for the row to leave the page, then back: it comes to life again under our eyes.
@@ -846,7 +849,7 @@ class Stand(mac_net.Record):
         self.page("put", id=card, part=0.2)
         seen = self.page.wait("watched", since, 20)
         gaps, phases = (seen[1]["gaps"], seen[1]["phases"]) if seen else ([], [])
-        self.row("U-704 the message under a card stays where it is", gaps and max(gaps) - min(gaps) <= 1 and phases == ["starts", "lives"], gaps=gaps, phases=phases)
+        self.row("U-704 the message under a card stays where it is", gaps and max(gaps) - min(gaps) <= 1 and 0 <= min(gaps) - self.tall[0] < 200 and phases == ["starts", "lives"], gaps=gaps, phases=phases)
 
     def themes(self):
         """The theme changes and the levers stay."""

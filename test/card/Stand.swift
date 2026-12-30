@@ -190,10 +190,11 @@ struct Job: Decodable {
     while parent.presentedViewController != nil { await Self.pause(0.02) }
   }
 
-  /// A simulator just made starts all its own programs in its first ten minutes or so, and a machine of GitHub's drowns in
-  /// them: its load was over 300 each time WebKit had no process for a card within its ten seconds (30 December 2026).
-  /// Not one page has begun then, so the attack has not been made, and is made again a little later. After the fifth time it
-  /// counts as it is. A card that loops from the start has begun, and one whose process is taken away (`dies`) ends sooner.
+  /// On a machine of GitHub's WebKit now and then has no process for a card within its ten seconds. By the simulator's log
+  /// it asks for one at once, and the system starts it that late; why is not known, and load alone does not bring it about
+  /// (30 December 2026). Not one page has begun then, so the attack has not been made, and is made again a little later.
+  /// After the fifth time it counts as it is. A card that loops from the start has begun, and one whose process is taken
+  /// away (`dies`) ends sooner.
   private func neverBegan(_ card: Card, _ took: Double) -> Bool { card.word == "silent" && card.opened == 0 && took >= 9.5 }
   private static let tries = 5 // and in `one`
   private func one(_ way: Way, tries: Int = 5, dies: Bool = false) async {

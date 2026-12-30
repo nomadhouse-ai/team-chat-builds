@@ -25,6 +25,16 @@ Not affiliated with Block. No upstream code is stored here, beyond the lines our
 The build first adds our tests to upstream's code and requires them to fail, then applies the
 rest of the layer and requires them to pass.
 
+## The live card on the iPhone
+
+A bot's message may carry an HTML page. `mobile/files/ios/Runner/NomadHubCard.swift` shows it on the whole screen and
+holds it to be hostile. The cage inside it is copied from the bridge letter for letter; `test/apply.test` holds the sums.
+
+`test/card/stand.py` attacks the card on a simulator, on a machine of its own with no upstream code: ways out, ways to hang, and a
+copy of the card without each guard, which must not open or must be caught. It needs `/etc/resolver/card.test`, as
+`build-ios.yml` writes it, so that a name that is only looked up is counted too. What only a real iPhone can answer is in
+`test/card/PHONE.md`.
+
 ## Check where a build came from
 
 Builds from `main` carry a GitHub provenance attestation. Download the `nomadhub-app` artifact, then:

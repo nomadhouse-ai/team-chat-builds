@@ -16,7 +16,7 @@ NEITHER = (
 )
 ONLY = {
     "phone": (
-        "mobile/", "upstream.json", "test/apply.test", ".github/workflows/build-ios.yml",
+        "mobile/", "upstream.json", "test/apply.test", "test/card/", ".github/workflows/build-ios.yml",
         ".github/workflows/build-android.yml",
     ),
     "mac": (

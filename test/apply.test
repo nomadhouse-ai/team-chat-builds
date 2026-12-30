@@ -4,6 +4,7 @@
 No network and no upstream code: the upstream tree is faked from the layer list.
 Set UPSTREAM_DIR to a checkout of the pinned source to try the real files too.
 """
+import base64
 import hashlib
 import json
 import os
@@ -132,7 +133,9 @@ def fake_patched_files(tree, platform=None):
         for name, start, old, _ in hunks((LAYER / patch).read_text()):
             files.setdefault(name, {}).update(enumerate(old, start))
     for name, lines in files.items():
-        write(tree / name, "".join(lines.get(n, f"// filler {n}") + "\n" for n in range(1, max(lines) + 1)))
+        # What another part of the layer needs of the same file stays, after the patched lines.
+        rest = (tree / name).read_text() if (tree / name).is_file() else ""
+        write(tree / name, "".join(lines.get(n, f"// filler {n}") + "\n" for n in range(1, max(lines) + 1)) + rest)
 
 
 class Temp(unittest.TestCase):
@@ -149,6 +152,8 @@ class Apply(Temp):
         SHEET: "tag.firstOrNull == 'imeta'",
         SHEET_TEST: "nomadhub: a new caption",
         "ios/BuzzPushKit/Sources/BuzzPushKit/BuzzNotificationAvatarLoader.swift": "isReadyAvatarURL",
+        "ios/Runner/AppDelegate.swift": "NomadHubCard.register(with: registrar)",
+        "ios/Runner.xcodeproj/project.pbxproj": "NomadHubCard.swift in Sources",
         "ios/BuzzPushKit/Sources/BuzzPushKit/BuzzNotificationDownload.swift": "transfer.followRedirects",
         "lib/features/channels/agent_activity/transcript_item_widget.dart": "imageBuilder: _transcriptImage",
         "lib/features/channels/message_content.dart": "auth.allowsAutomaticMedia(imageUrl)",
@@ -602,6 +607,9 @@ class Settings(unittest.TestCase):
             ["https://push.nomadhouse.ai", "https://admin.nomadhouse.ai"],
         )
         self.assertEqual(compiled["PlugIns/NotificationService.appex/NotificationService"], [QUIET_KEY])
+        # The live card: its own words are too short for Swift to keep as text, the cage's policy is not.
+        self.assertEqual(len(compiled["Buzz"]), 1)
+        self.assertIn(compiled["Buzz"][0], (LAYER / "files/ios/Runner/NomadHubCard.swift").read_text())
         self.assertIn("https://admin.nomadhouse.ai", (LAYER / "files" / REGISTRY).read_text())
 
     def test_the_quiet_sender_is_a_setting_not_part_of_a_patch(self):
@@ -931,9 +939,11 @@ class Public(Temp):
     def test_loopback_is_not_a_server_address(self):
         where = self.tmp / "loopback"
         write(where / "a.py", "server.bind(('127.0.0.1', 443))\n")
+        write(where / "a.swift", 'proxy(host: "127.0.0.2", port: 9)\n')
         self.assertEqual(self.scan(where).returncode, 0)
-        write(where / "b.txt", "127.0.0." + "12\n")
-        self.assertNotEqual(self.scan(where).returncode, 0)
+        for other in ("127.0.0." + "3", "127.0.0." + "12", "127.0.0." + "20", "127.0.1." + "2", "10.0.0." + "2"):
+            write(where / "b.txt", other + "\n")
+            self.assertNotEqual(self.scan(where).returncode, 0, other)
 
     def test_one_librarys_four_part_version_is_not_an_address(self):
         where = self.tmp / "version"
@@ -1039,6 +1049,57 @@ def red_dart_tests(platform):
     texts = [(LAYER / "tests.patch").read_text()]
     texts += [(LAYER / "files" / name).read_text() for name in layer_list(platform)["tests"] if name.endswith(".dart")]
     return sum(len(re.findall(r"(?:test|testWidgets)\(\s*'nomadhub: ", text)) for text in texts)
+
+
+class Card(unittest.TestCase):
+    """The cage of a live card is the bridge's: nobody writes another one here, and no letter of it changes unseen.
+
+    The sums are those of the evaluated CAGE of card-view.ts and of card-frame.js. The guards around it are attacked
+    by test/card/stand.py on a simulator.
+    """
+
+    CAGE = "3fc9f00ffac57137c1b0030da41af45a4618ab6336c23530481cf87fba2a19e5"
+    FRAME = "b741dda18b9e91852e38ef86592608dbad0a209409bd87c33bc287abec498610"
+
+    def setUp(self):
+        self.swift = (LAYER / "files/ios/Runner/NomadHubCard.swift").read_text()
+        self.cage, self.frame = (
+            re.search(rf'static let {name} = #"""\n(.*?)\n"""#', self.swift, re.S)[1] for name in ("cage", "frame")
+        )
+
+    def test_the_cage_is_the_bridges_letter_for_letter(self):
+        self.assertEqual(hashlib.sha256(self.cage.encode()).hexdigest(), self.CAGE)
+        self.assertEqual(hashlib.sha256((self.frame + "\n").encode()).hexdigest(), self.FRAME)
+
+    def test_the_policy_names_the_script_that_stands_beside_it(self):
+        boot = re.search(r"<script>(.*)</script>", self.cage, re.S)[1]
+        digest = base64.b64encode(hashlib.sha256(boot.encode()).digest()).decode()
+        self.assertIn(f"script-src 'sha256-{digest}' 'unsafe-eval';", self.cage)
+
+    def test_the_card_can_send_the_app_nothing(self):
+        for word in ("WKScriptMessage", "addScriptMessageHandler", "WKURLSchemeHandler", "print(", "NSLog", "Logger("):
+            self.assertNotIn(word, self.swift)
+
+    def test_no_sentence_for_the_reader_comes_from_the_card(self):
+        for text in ("Карточка не открылась.", "Числа — на картинке в сообщении.", "Карточка не отвечает.",
+                     "Закройте её: приложение работает.", "Готово"):
+            self.assertIn(f'"{text}"', self.swift)
+
+    def test_the_stand_still_finds_every_line_it_takes_away(self):
+        sys.path.insert(0, str(ROOT / "test/card"))
+        import stand
+
+        copies = stand.changes()
+        for edits in copies.values():
+            stand.changed(self.swift, edits)
+        for _, copy, *_ in stand.plan():
+            self.assertIn(copy, {"card", *copies})
+
+    def test_the_stand_runs_beside_no_code_of_upstreams_and_nothing_is_attested_without_it(self):
+        jobs = jobs_of(WORKFLOW)[1]
+        self.assertIn("python3 -Iu test/card/stand.py", jobs["card"])
+        self.assertNotIn("layer.py", jobs["card"])
+        self.assertIn("    needs: [build, card]\n", jobs["attest"])
 
 
 def jobs_of(path):
@@ -1164,7 +1225,8 @@ class Workflow(unittest.TestCase):
 
     def test_rights(self):
         self.assertIn("\npermissions: {}\n", self.head)
-        self.assertEqual(sorted(self.jobs), ["attest", "build", "layer"])
+        self.assertEqual(sorted(self.jobs), ["attest", "build", "card", "layer"])
+        self.assertEqual(self.permissions("card"), ["contents: read"])
         self.assertEqual(self.permissions("layer"), ["contents: read"])
         self.assertEqual(self.permissions("build"), ["contents: read"])
         self.assertEqual(self.permissions("attest"), ["attestations: write", "id-token: write"])

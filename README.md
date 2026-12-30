@@ -144,9 +144,10 @@ failure show the picture. It needs macOS 26.2.
 - **The network.** Our content policy has no page of the network in `frame-src` (upstream has one), for a card can speak to
   every frame of the window.
 - **Endless loops.** A card shares the app's process, so a loop in it stops the app, once. A Worker then writes the live
-  cards down, and the last thousand written there do not run on that Mac again. If the page's process dies, the cards that
-  ran wait for the next start of the app. If the Worker or its file does not start, all cards stay pictures, and Manage
-  plugins shows why beside the plugin.
+  cards down, and the last thousand written there do not run on that Mac again. A page that is stuck by pieces may be a slow
+  Mac as well: then nothing is written, and the cards of that moment are pictures until the next start of the app. So are
+  those that ran when the page's process died. If the Worker or its file does not start, all cards stay pictures, and
+  Manage plugins shows why beside the plugin.
 - **The keyboard.** A card that takes the focus from a field of the app by itself is over: what a person types to somebody
   else does not go into a card.
 

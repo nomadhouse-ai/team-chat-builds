@@ -31,7 +31,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           RUN_ID: ${{ inputs.run_id }}
         run: |
-          run=${RUN_ID:-$(gh run list --repo "$GITHUB_REPOSITORY" --workflow build-mac.yml --branch main --status success --limit 1 --json databaseId --jq '.[0].databaseId')}
+          run=${RUN_ID:-$(gh run list --repo "$GITHUB_REPOSITORY" --workflow build-mac.yml --branch main --event push --status success --limit 1 --json databaseId --jq '.[0].databaseId')}
           [[ "$run" =~ ^[0-9]+$ ]] || { echo "::error::no build-mac run to take the app from"; exit 1; }
           echo "the app of run $run"
           gh run download "$run" --repo "$GITHUB_REPOSITORY" --name nomadhub-mac --dir dist

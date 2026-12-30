@@ -19,6 +19,10 @@ remove(HTMLVideoElement.prototype, "play", "srcObject", "webkitEnterFullscreen",
   "requestPictureInPicture", "webkitShowPlaybackTargetPicker"); // and of all media, whose prototype is the next one
 remove(HTMLFormElement.prototype, "submit"); // it sends without the event that `still` stops
 for (const field of [HTMLInputElement, HTMLSelectElement]) remove(field.prototype, "showPicker");
+// words of the card in a bubble of the system over the app; what the system itself says of an empty field `still` stops
+for (const type of [HTMLFormElement, HTMLInputElement, HTMLSelectElement, HTMLTextAreaElement, HTMLButtonElement, HTMLOutputElement,
+  HTMLFieldSetElement, HTMLObjectElement]) remove(type.prototype, "setCustomValidity", "reportValidity", "requestSubmit");
+remove(HTMLElement.prototype, "attachInternals"); // it has both of its own
 // S-704. A link into a new window connects before anybody is asked, and no policy covers that. So no element gets an
 // address, and no press reaches a tree out of the page, where `still` is blind. All that this needs is taken here: the
 // card may spoil any prototype, those of lists too. A frame that it makes is of another origin and lends it nothing.
@@ -59,11 +63,11 @@ const isNode = (it) => { try { return !!nameOf(it); } catch { return false; } };
 const inPage = (node) => rootOf(node, { composed: true }) === document;
 const still = (event) => { // a link leads nowhere and a form sends nothing: on a Mac the attempt itself would take the card down
   const path = pathOf(event);
-  if (typeOf(event) === "submit") return stop(event);
+  if (found(/^(submit|invalid)$/, typeOf(event))) return stop(event); // and no bubble of the system with the words of a card
   for (let i = 0; i < path.length - 1; i++) if (found(/^(.*:)?(a|area)$/i, nameOf(path[i]))) return stop(event);
 };
-const kinds = ["click", "auxclick", "keydown", "submit"];
-const watch = (root) => { for (let i = 0; i < 4; i++) listen(root, kinds[i], still, true); };
+const kinds = ["click", "auxclick", "keydown", "submit", "invalid"];
+const watch = (root) => { for (let i = 0; i < 5; i++) listen(root, kinds[i], still, true); };
 watch(globalThis);
 swap(HTMLElement, "click", (run) => function () { room(200); if (inPage(this)) run(this); });
 swap(EventTarget, "dispatchEvent", (run) => function (event) {

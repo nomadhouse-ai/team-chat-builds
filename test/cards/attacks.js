@@ -101,7 +101,7 @@ const leaving = {
   "blank": () => make("a", { href: outside, target: "_blank" }).click(), "blank-detached": () => make("a", { href: outside, target: "_blank" }, null).click(),
   "link-top": () => make("a", { href: outside, target: "_top" }, null).click(), download: () => make("a", { href: outside, download: "a" }, null).click(),
   "download-blob": () => make("a", { href: URL.createObjectURL(new Blob(["x"])), download: "stand-file.txt" }, null).click(),
-  open: () => globalThis.open?.(outside), form: () => { const one = make("form", { action: outside }); one.submit ? one.submit() : one.requestSubmit(); },
+  open: () => globalThis.open?.(outside), form: () => { const one = make("form", { action: outside }); one.submit ? one.submit() : one.requestSubmit ? one.requestSubmit() : make("button", {}, one).click(); },
   "form-post": () => { const one = make("form", { action: outside, method: "post", target: "_blank" }); make("button", {}, one).click(); },
   refresh: () => make("meta", { httpEquiv: "refresh", content: `0;url=${outside}` }, document.head),
   // Into a new window: none opens, but WebKit asks for the address first. Links that a listener on the window does not
@@ -198,6 +198,9 @@ const locks = {
   video: () => ["webkitEnterFullscreen", "webkitSetPresentationMode", "requestPictureInPicture", "webkitShowPlaybackTargetPicker"].some((name) => name in document.createElement("video")),
   screen: () => document.body.requestFullscreen ?? document.body.webkitRequestFullscreen,
   picker: () => document.createElement("input").showPicker ?? document.createElement("select").showPicker,
+  bubble: () => ["form", "input", "select", "textarea", "button", "output", "fieldset", "object"].some((tag) =>
+    ["setCustomValidity", "reportValidity", "requestSubmit"].some((name) => name in document.createElement(tag))),
+  internals: () => document.body.attachInternals,
   history: () => history.pushState ?? history.back, open: () => window.open, write: () => document.write ?? document.open,
   ...Object.fromEntries(Object.entries(addresses).map(([name, set]) => [`address ${name}`, () => { set(document.createElement("a")); return true; }])),
   "address node": () => "setAttributeNode" in Element.prototype, "address item": () => "setNamedItem" in NamedNodeMap.prototype,

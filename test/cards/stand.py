@@ -950,13 +950,11 @@ class Stand(mac_net.Record):
 
     def memory(self, pids):
         """What the page takes by the system's own account, in MB: its footprint. What of it is resident goes up and down by tens of MB."""
-        if not pids:
-            raise Failed("no process of the page to weigh")
-        total = 0
+        total, system = 0, ctypes.CDLL("/usr/lib/libproc.dylib", use_errno=True)
         for pid in pids:
             said = (ctypes.c_uint64 * 12)()  # struct rusage_info_v0: 16 bytes of a name, then numbers; the eighth is the footprint
-            if ctypes.CDLL("/usr/lib/libproc.dylib").proc_pid_rusage(pid, 0, ctypes.byref(said)):
-                raise Failed(f"the system does not say what the page {pid} takes")
+            if system.proc_pid_rusage(pid, 0, ctypes.byref(said)):
+                raise Failed(f"the system does not say what the page {pid} takes: {os.strerror(ctypes.get_errno())}")
             total += said[2 + 7]
         return total / 2**20
 
@@ -974,7 +972,7 @@ class Stand(mac_net.Record):
         what stays grows with their number: so five of them, then twenty more, each time until the memory stands still.
         A message with a card takes memory by itself, so first come as many of the same weight that are no archive at all."""
         bomb = gzip.compress(bytes(17 << 20))
-        pids = self.web() - self.others
+        pids = self.mine()
         marks, peaks, came = [], [], True
         for what, count in (("broken", 25), ("bomb", 5), ("bomb", 20)):
             most = 0
@@ -1397,7 +1395,18 @@ class Stand(mac_net.Record):
     # The watchdog
 
     def web(self):
-        return set(map(int, sh("pgrep", "-U", os.getuid(), "-f", "com.apple.WebKit.WebContent", check=False).stdout.split()))
+        """The processes of the app's page. Programs of macOS have such too: the notice of a system update opens two for half a
+        minute, now and then. Whose one is macOS knows: what this process starts has the same one to answer for it."""
+        whose = ctypes.CDLL(None).responsibility_get_pid_responsible_for_pid
+        found = map(int, sh("pgrep", "-U", os.getuid(), "-f", "com.apple.WebKit.WebContent", check=False).stdout.split())
+        return {pid for pid in found if whose(pid) == whose(os.getpid())}
+
+    def mine(self):
+        """The same, of the app that runs now, and there has to be one."""
+        pids = self.web() - self.others
+        if not pids:
+            raise Failed("no process of the page is found")
+        return pids
 
     def files(self):
         """What the watchdog's file on the disk says: sums, or None while there is no file."""
@@ -1604,7 +1613,7 @@ class Stand(mac_net.Record):
         time.sleep(2)
         beats = [t for t, m in self.page.find("beat", since) if m["hidden"]]
         self.empty("the window hidden for a minute", number, beats_while_hidden=len(beats), longest_between=round(max((b - a for a, b in zip(beats, beats[1:])), default=0), 1))
-        pids = self.web() - self.others
+        pids = self.mine()
         for pid in pids:
             sh("kill", "-STOP", pid)
         time.sleep(20)

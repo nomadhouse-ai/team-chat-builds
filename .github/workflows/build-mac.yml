@@ -92,19 +92,34 @@ jobs:
         # federated_identity::access tests need an outside plugin to run.
         run: |
           # All three run whatever happens, so one build names every failing test.
+          # The whole step takes 2 to 4 minutes; a command that is not done in 15 is stuck, and its stacks go to the log.
+          # One such hang is known (JOY-11074), about once in 500 runs, and it is not of our making. A test of upstream's
+          # sign-in reads a device key while the app deletes it. macOS deletes under the lock of the keychain and then asks
+          # for the item's; it reads under the item's and then asks for the keychain's. The two wait for each other for good,
+          # and so does every other test that comes to the Keychain. The app here has that sign-in switched off.
+          # In the stacks: one thread in hasIntegrityProtection under DeviceKey::load, one in dbUniqueRecord under deleteItem
+          # and delete_key, the rest in KCCursorImpl::next. Then run the job again. Any other stacks are a new fault.
+          limited() {
+            local code=0
+            python3 "$GITHUB_WORKSPACE/tools/limit.py" 900 "$@" || code=$?
+            if [ "$code" = 124 ]; then
+              echo "::notice::hasIntegrityProtection in one stack and dbUniqueRecord under deleteItem in another: the known hang of the Keychain (JOY-11074), see the comment at this step. Anything else is new."
+            fi
+            return "$code"
+          }
           status=0
-          cargo test --locked --no-fail-fast -p buzz-credential-store || status=1
-          cargo test --locked --no-fail-fast -p buzzodz-plugins --lib -- nomadhub_tests || status=1
-          cargo test --locked --no-fail-fast -p Buzz --lib -- credential_service identity:: sign_out update_channels nomadhub \
+          limited cargo test --locked --no-fail-fast -p buzz-credential-store || status=1
+          limited cargo test --locked --no-fail-fast -p buzzodz-plugins --lib -- nomadhub_tests || status=1
+          limited cargo test --locked --no-fail-fast -p Buzz --lib -- credential_service identity:: sign_out update_channels nomadhub \
             --skip credential_service::tests::pairing \
             --skip federated_identity::access::tests::a_granted_401_asks_the_session_route_once_before_answering \
             --skip federated_identity::access::tests::native_grants_require_current_enabled_artifact_and_live_registration \
             --skip update_channels::tests::explicit_selected_feed_check_can_download_an_older_signed_release \
             || status=1
           # Compiled with our relay policy, as the app is: what buzz-media may read.
-          env "$(python3 "$GITHUB_WORKSPACE/tools/mac.py" env | grep '^BUZZ_BUILD_RELAY_POLICY=')" \
+          limited env "$(python3 "$GITHUB_WORKSPACE/tools/mac.py" env | grep '^BUZZ_BUILD_RELAY_POLICY=')" \
             cargo test --locked -p Buzz --lib -- media_is_read_from_our_relay_only > "$RUNNER_TEMP/media.log" 2>&1 || status=1
-          grep -F "test result: ok. 1 passed" "$RUNNER_TEMP/media.log" || { tail -n 60 "$RUNNER_TEMP/media.log"; status=1; }
+          grep -F "test result: ok. 1 passed" "$RUNNER_TEMP/media.log" || { cat "$RUNNER_TEMP/media.log"; status=1; }
           exit "$status"
 
   mac-build:

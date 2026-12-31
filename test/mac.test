@@ -870,6 +870,45 @@ class Workflow(unittest.TestCase):
         self.assertLess(job.index("-t 'nomadhub:'"), job.index("mac.py apply "))
 
 
+class Limit(Temp):
+    """tools/limit.py: a stuck command ends in minutes and says where it stood."""
+
+    def setUp(self):
+        super().setUp()
+        # `sample` is macOS's own: this one says only which process it was asked about.
+        (self.tmp / "sample").write_text("#!/bin/sh\necho \"stack of $1\"\n")
+        (self.tmp / "sample").chmod(0o755)
+
+    def limited(self, seconds, *command):
+        env = {**os.environ, "PATH": f"{self.tmp}:{os.environ['PATH']}"}
+        return subprocess.run(
+            [sys.executable, str(ROOT / "tools/limit.py"), str(seconds), *command], capture_output=True, text=True, env=env,
+        )
+
+    def test_a_command_that_ends_keeps_its_code_and_its_words(self):
+        for code in (0, 7):
+            result = self.limited(60, "sh", "-c", f"echo said; exit {code}")
+            self.assertEqual((result.returncode, result.stdout), (code, "said\n"), result.stderr)
+
+    def test_a_stuck_command_shows_its_stacks_and_is_stopped_with_all_it_started(self):
+        result = self.limited(1, "sh", "-c", f"sleep 600 & echo $! > {self.tmp}/child; wait")
+        child = (self.tmp / "child").read_text().strip()
+        self.assertEqual(result.returncode, 124, result.stderr)
+        self.assertIn("::error::stuck: not done in 1 s", result.stdout)
+        self.assertIn(f"stack of {child}\n", result.stdout)
+        state = subprocess.run(["ps", "-o", "stat=", "-p", child], capture_output=True, text=True).stdout.strip()
+        self.assertIn(state[:1], ("", "Z"))  # gone, or dead and not yet collected
+
+    def test_every_test_of_the_patched_code_has_the_limit(self):
+        step = WORKFLOW.read_text().partition("- name: Tests of the patched code")[2].partition("\n  mac-build:")[0]
+        self.assertIn('python3 "$GITHUB_WORKSPACE/tools/limit.py" 900 "$@" || code=$?', step)
+        commands = re.sub(r"\\\n\s*", "", step).splitlines()
+        tests = [line.strip() for line in commands if "cargo test" in line]
+        self.assertEqual(len(tests), 4)
+        for line in tests:
+            self.assertTrue(line.startswith("limited "), line)
+
+
 class Trial(unittest.TestCase):
     """The hand-started run of the signed release: its log is public."""
 

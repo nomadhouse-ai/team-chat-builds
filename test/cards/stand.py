@@ -1223,8 +1223,14 @@ class Stand(mac_net.Record):
 
     def width(self):
         """JOY-11061: in the default feed (52rem, 720 of room), the card is 720 wide, fully visible, outlined on all four sides, with no sideways scroll."""
-        hidden = self.click("Hide sidebar", wait=3)
+        name = "JOY-11061 default feed: 720 wide, fully visible, outline on all four sides, no sideways scroll"
+        # By the page and not by macOS's tree of the window: WebKit builds the page's part of it only when somebody asks, so the
+        # first look after a start may see the window's frame alone (5 elements of 443), and this was the first look.
+        sidebar = self.page("sidebar", open=False)
         try:
+            if not sidebar["came"]:
+                self.row(f"{name}: NOT MEASURED, the stand could not put the sidebar away", False, sidebar=sidebar)
+                return
             run, since = self.tag("width"), time.time()
             code = (
                 f"const report = () => parent.postMessage({{ stand: {json.dumps(run)}, inner: innerWidth, "
@@ -1235,6 +1241,10 @@ class Stand(mac_net.Record):
             html = html.replace("<title>", "<style>html,body{background:#fff}</style><title>", 1)
             number, state = self.lives(html, heights=(400, 200))
             self.page("put", id=number, part=0.2)
+            room = self.page("room", id=number, width=720)
+            if room is None or round(room) != 720:
+                self.row(f"{name}: NOT MEASURED, the sidebar is away and the room is {room}, not 720", False, sidebar=sidebar, room=room, state=state)
+                return
             time.sleep(0.8)
             info = self.page("width", id=number)
             said = [m for _, m in self.page.find("said", since, stand=run) if "inner" in m]
@@ -1250,17 +1260,17 @@ class Stand(mac_net.Record):
                              and inner and inner["scrollW"] <= inner["clientW"])
             outlined = bool(edges and all(edges[side]["seen"] for side in ("top", "bottom", "left", "right"))
                             and "solid" in (info.get("outline") or "") and info.get("outlineOffset") == "-1px")
-            fine = (hidden and state["came"] and info.get("setting") != "wide"
+            fine = (state["came"] and info.get("setting") != "wide"
                     and round(info.get("room", 0)) == 720
                     and round(box["width"]) == 720 and round(frame["width"]) == 720
                     and inner and inner["inner"] == 720
                     and visible and no_scroll and outlined)
-            self.row("JOY-11061 default feed: 720 wide, fully visible, outline on all four sides, no sideways scroll", fine,
-                     hidden=hidden, setting=info.get("setting"), room=info.get("room"), box=box, frame=frame,
+            self.row(name, fine,
+                     sidebar=sidebar, setting=info.get("setting"), room=info.get("room"), box=box, frame=frame,
                      clip=clip, feed=feed, row_box=info.get("row"), inner=inner,
                      outline=info.get("outline"), outline_offset=info.get("outlineOffset"), edges=edges)
         finally:
-            self.click("Show sidebar", "Open sidebar", wait=1)
+            self.page("sidebar", open=True)
 
     def fewer(self):
         """The window of these machines shows fewer than six, so the limit itself is seen at work as one of two."""

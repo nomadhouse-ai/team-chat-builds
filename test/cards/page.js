@@ -152,6 +152,27 @@ export default async function ({ ctx, createRoot, send, args: { do: what, ...arg
           screen: { width: screen.width, height: screen.height, dpr: devicePixelRatio, innerWidth, innerHeight },
         };
       },
+      // The sidebar open or away, by the app's own button. One press, for a second would take the first back; then the state
+      // itself is waited for: what the app says of it, and the feed standing still at its new width.
+      sidebar: async ({ open, ms = 10000 }) => {
+        const button = () => document.querySelector("[data-shell-sidebar-toggle]");
+        const opened = () => { const at = document.getElementById("shell-navigation"); return at ? at.dataset.sidebarOpen === "true" : null; };
+        let pressed = null, still = 0, was;
+        for (const end = performance.now() + ms; performance.now() < end; await pause(100)) {
+          if (pressed === null && opened() === !open && button()) { pressed = button().getAttribute("aria-label"); button().click(); }
+          const now = JSON.stringify(rect(feed()));
+          still = opened() === open && now === was ? still + 1 : 0;
+          was = now;
+          if (still >= 5) break;
+        }
+        return { came: still >= 5, open: opened(), pressed, button: button()?.getAttribute("aria-label") ?? null, feed: rect(feed()) };
+      },
+      // The room a card has in its row, once it is `width` or when the time is up.
+      room: async ({ id, width, ms = 10000 }) => {
+        const room = () => { const at = card(id)?.parentElement; return at ? rect(at).width : null; };
+        for (const end = performance.now() + ms; performance.now() < end && Math.round(room()) !== width; await pause(100));
+        return room();
+      },
       place: ({ id }) => ({ feed: rect(feed()), top: feed().scrollTop, box: state(id).box }),
       find: async ({ id }) => { await find(id); return true; },
       put: async ({ id, part = 0.3 }) => {

@@ -14,6 +14,7 @@ stand's code in its page. Every name under cards.test is asked of the DNS server
 """
 import argparse
 import base64
+import ctypes
 import gzip
 import hashlib
 import http.client
@@ -61,8 +62,12 @@ UNPROVEN = {"sharedworker", "serviceworker", "worklet", "prefetch", "icon", "man
 # With neither lock these get out, or the stand would prove nothing.
 SEEN = ("detached click()", "detached dispatch", "connected, not cancelable", "template", "spoiled, detached", "button in a link, detached",
         "area, not cancelable", "cloneNode")
-# In six runs the page grew by 2 to 25 MB while the five bombs came: twice the most of that. Five unpacked whole are 85 MB.
+# How much higher, in MB, the page's memory may stand while the bombs come than while as many broken cards do. Three bombs unpacked whole are 51.
 PEAK = 50
+# A bomb kept on purpose: the plugin unpacks it whole and holds on to it, then goes on as it is.
+KEEPS = ("export async function unpack({ html, size, sha256 }) {\n", """  const whole = new Blob([Uint8Array.from(atob(html), (letter) => letter.charCodeAt(0))]).stream().pipeThrough(new DecompressionStream("gzip"));
+  (globalThis.standKept ??= []).push(await new Response(whole).arrayBuffer());
+""")
 # What a card may do to have the system say something over the app: by its own word, and by an empty field that must not be.
 BUBBLES = {f"{ask} {place}": f"""setTimeout(() => {{
   const form = make("form", {{}}, {to}), field = make("input", {{ required: true, style: "height:40px" }}, form), button = make("button", {{}}, form);
@@ -891,25 +896,62 @@ class Stand(mac_net.Record):
         self.row("S-701 an edit by the bot itself lives", said, state=self.page("state", id=number))
 
     def memory(self, pids):
-        rows = sh("ps", "-o", "rss=", "-p", ",".join(map(str, pids)), check=False).stdout.split()
-        return sum(map(int, rows)) / 1024
+        """What the page takes by the system's own account, in MB: its footprint. What of it is resident goes up and down by tens of MB."""
+        if not pids:
+            raise Failed("no process of the page to weigh")
+        total = 0
+        for pid in pids:
+            said = (ctypes.c_uint64 * 12)()  # struct rusage_info_v0: 16 bytes of a name, then numbers; the eighth is the footprint
+            if ctypes.CDLL("/usr/lib/libproc.dylib").proc_pid_rusage(pid, 0, ctypes.byref(said)):
+                raise Failed(f"the system does not say what the page {pid} takes")
+            total += said[2 + 7]
+        return total / 2**20
 
-    def bombs(self):
-        """S-702: 24 KB that hold 17 MB each, five of them: nothing like that may stay or show in between."""
-        zeros = gzip.compress(bytes(17 << 20))
+    def settled(self, pids, most=90):
+        """The memory once it has kept within 3 MB for ten seconds, or None."""
+        looks, end = [], time.time() + most
+        while time.time() < end:
+            looks = [*looks[-19:], self.memory(pids)]
+            if len(looks) == 20 and max(looks) - min(looks) <= 3:
+                return looks[-1]
+            time.sleep(0.5)
+
+    def bombs(self, name, holds):
+        """S-702: 24 KB that hold 17 MB each. One look cannot tell what stays from what WebKit has not let go of yet, but only
+        what stays grows with their number: so five of them, then twenty more, each time until the memory stands still.
+        A message with a card takes memory by itself, so first come as many of the same weight that are no archive at all."""
+        bomb = gzip.compress(bytes(17 << 20))
         pids = self.web() - self.others
-        time.sleep(3)
-        before, most, last = self.memory(pids), 0, None
-        for _ in range(5):
-            last = self.send("x" + secrets.token_hex(4), html=base64.b64encode(zeros).decode(), size=128 * 1024)
-            for _ in range(8):
-                most = max(most, self.memory(pids))
-                time.sleep(0.1)
-        state = self.page("until", 30, id=last, phase="picture", ms=8000)
-        time.sleep(3)
-        after = self.memory(pids)
-        self.row(f"S-702 bombs of 17 MB: pictures, less than 5 MB of memory each, never more than {PEAK} MB", state["came"] and (after - before) / 5 < 5 and most - before < PEAK,
-                 before=round(before), most=round(most), after=round(after), state=state)
+        marks, peaks, came = [], [], True
+        for what, count in (("broken", 25), ("bomb", 5), ("bomb", 20)):
+            most = 0
+            for _ in range(count):
+                packed = bomb if what == "bomb" else secrets.token_bytes(len(bomb))
+                number = self.send("x" + secrets.token_hex(4), html=base64.b64encode(packed).decode(), size=128 * 1024)
+                for _ in range(8):
+                    most = max(most, self.memory(pids))
+                    time.sleep(0.1)
+                came = came and self.page("until", 30, id=number, phase="picture", ms=15000)["came"]
+            peaks.append(most)
+            marks.append(self.settled(pids))
+        if None in marks:
+            return self.row(f"{name}: NOT MEASURED, the memory never stood still", False, marks=marks, peaks=peaks)
+        each, over = (marks[2] - marks[1]) / 20, max(peaks[1:]) - peaks[0]
+        self.row(name, came and holds(each, over), came=came, marks=[round(mark) for mark in marks], peaks=[round(peak) for peak in peaks],
+                 each=round(each, 1), over=round(over))
+
+    def kept(self):
+        """The same with every bomb kept on purpose: the measure has to see it."""
+        self.open_bare("kept")
+        code = self.plugin_now()
+        if code.count(KEEPS[0]) != 1:
+            raise Failed("the plugin unpacks a card somewhere else now")
+        started = self.page("hot", code=code.replace(KEEPS[0], "".join(KEEPS)))
+        if started != {"started": True}:
+            raise Failed(f"the plugin did not start: {started}")
+        self.lives(plain_card(self.tag("kept")))
+        self.bombs(f"S-702 bombs kept on purpose: more than 5 MB of memory each, and more than {PEAK} MB", lambda each, over: each > 5 and over > PEAK)
+        self.shut()
 
     def feed(self):
         self.others = self.web()
@@ -918,7 +960,7 @@ class Stand(mac_net.Record):
         if not self.row("a card of the bot lives", state["came"], state=state):
             raise Failed("no card lives")
         self.believed()
-        self.bombs()
+        self.bombs(f"S-702 bombs of 17 MB: pictures, less than 5 MB of memory each, never {PEAK} MB more than broken cards", lambda each, over: each < 5 and over < PEAK)
         self.forged()
         self.looks()
         self.typing()
@@ -932,6 +974,7 @@ class Stand(mac_net.Record):
         self.shut()
         self.logs()
         self.fewer()
+        self.kept()
         self.page_off()
 
     def forged(self):

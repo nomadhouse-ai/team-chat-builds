@@ -26,8 +26,13 @@ A plan for later: what a simulator cannot answer, and the numbers to expect. PR 
 - The arrows over the keyboard are no touch of the card: they open one list, date or color after a touch, and pass some
   twenty text fields; the next needs a finger. That turning the phone is not counted is in the code, not tried.
 - The first color window of an app that has just started may not come, and the field stays dead until the focus goes
-  elsewhere: on a simulator with iOS 27.2 a screen without our rule does the same. With ours it was seen once in eight on
-  iOS 26.5 as well.
+  elsewhere: on a simulator with iOS 27.2 a screen without our rule does the same (cold-starting
+  `ColorPickerUIService` can drop the first presentation; the simulator stand warms that service once with a plain
+  system picker beforehand). With ours it was seen once in eight on iOS 26.5 as well.
+- On iOS 26.5, 5000 synchronous `focus()` calls inside one touch stall the main thread for 6.4 to 9.3 s on two text
+  fields and 21 to 38 s on two lists before Готово closes the card (on iOS 27.2 WebKit coalesces them). `calm()` must
+  stay on the main queue: calling `endEditing` synchronously inside WebKit's `present(_:)` hangs iOS 26.5 permanently
+  on an input-to-select burst (2 of 2).
 - On iOS 26.5 the press beside a date counts as a touch of the card, so a card may show one more. Готово closes both at once.
 - A card that computes for more than two seconds and is closed in that time does not open again until the app is started
   anew, honest or not. One that hangs before its page is loaded, and is closed before the ten seconds are over, is not
@@ -64,7 +69,7 @@ One button each. What the stand found is written under the buttons, newest first
 | 11 Sleep, in the background | go to the home screen, come back after 2 minutes | the three words of step 10; then `before` and `state` are `live`, `"hits":[]` |
 | 11 Sleep, the screen locked | lock the phone for 2 minutes, unlock it, open the stand | the same lines |
 | 12 Bubble | touch the card, wait until "Sample words" stand over the card, press Готово with a finger | the first press closes the whole screen, and nothing is left |
-| 13 Fields | choose from the list, a day, a color and from the list of many, each twice; open the date again and press Готово | each opens at the first touch and takes the choice; Готово closes the screen |
+| 13 Fields | after restarting the phone, first tap the color field (very first color picker after boot); then choose from the list, a day (and close the date window once with its check mark), a color and from the list of many, each twice; open the date again and press Готово | the first color touch opens the picker (or confirm whether a real phone shows the simulator cold-start drop); the check mark closes only the date window while the card stays live; each field opens at the first touch and takes the choice; Готово closes the screen |
 | 14 Windows by themselves | five cards one after another. Touch the field, wait until a window is open, with the last one for five seconds. A color and the list of many: close it as usual first. Press Готово; once more if the screen is still there | the second press at the latest closes the screen, and no other window comes in between |
 
 `cores` count the whole phone; a card that goes on in its loop is 1.0 more. If it still does after a minute on the home

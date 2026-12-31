@@ -117,6 +117,7 @@ struct Job: Decodable {
   let parent: UIViewController
   private(set) var tried = 0, bad = 0 // of the attacks on the card: a person cannot read a hundred lines
   private(set) var refusal: String?
+  var colorWarmed = false
   private var began: Double? // seconds until WebKit had a process for the card that opens
   private let listeners = Listeners()
   private var ports: (web: UInt16, udp: UInt16)?

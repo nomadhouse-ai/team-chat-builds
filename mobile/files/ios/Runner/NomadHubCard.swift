@@ -166,6 +166,7 @@ final class NomadHubCard: UIViewController, WKNavigationDelegate, WKUIDelegate, 
     coordinator.animate(alongsideTransition: nil) { [weak self] _ in self?.keyboards = 0 } // the phone was turned
   }
   /// Takes the focus away. While a field has it, WebKit lets the card's code open the next one; without it only a touch does.
+  /// Must stay on the main queue: calling endEditing inside WebKit's own present(_:) hangs iOS 26.5 on a focus burst.
   private func calm() {
     DispatchQueue.main.async { [weak self] in
       guard let self, !touched else { return }

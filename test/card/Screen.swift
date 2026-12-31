@@ -4,7 +4,7 @@ import WebKit
 /// The screen of the card: what the app draws around it, what stands over it, and what the app is told of it. The
 /// touches are made here (Finger.swift); those of a hand are in PHONE.md.
 extension Runner {
-  static let screen = ["bubble", "no-bubble", "over", "early", "answers", "name", "line", "busy-death", "once", "unbegun", "late", "live-before-pong", "live-then-loop", "typing", "pickers"] + wants.keys.map { "menus \($0)" }
+  static let screen = ["bubble", "no-bubble", "over", "early", "answers", "name", "line", "busy-death", "once", "unbegun", "late", "live-before-pong", "live-then-loop", "date-check", "typing", "pickers"] + wants.keys.map { "menus \($0)" }
 
   func look(_ what: String) async {
     UIViewController.watch
@@ -27,9 +27,14 @@ extension Runner {
     case "late": await late()
     case "live-before-pong": await liveBeforePong()
     case "live-then-loop": await liveThenLoop()
+    case "date-check": await dateCheck()
     case "typing": await typing()
-    case "pickers": for (kind, field) in pickers { await picker(kind, field) }
+    case "pickers": for (kind, field) in pickers {
+      if kind == "color", !(await warmColorService(for: kind)) { continue }
+      await picker(kind, field)
+    }
     default:
+      if what.contains("color"), !(await warmColorService(for: what)) { break }
       await menus(what, String(what.dropFirst("menus ".count)))
     }
     UIView.setAnimationsEnabled(animated)
@@ -289,7 +294,7 @@ extension Runner {
   /// Saying "live" once (or again and again) without answering a ping must still leave the card remembered as silent,
   /// both when the app gives it up and when a person closes it after two silent seconds.
   private func liveThenLoop() async {
-    let silentPong = "const send=MessagePort.prototype.postMessage;MessagePort.prototype.postMessage=function(m){if(m?.type==='pong')return;return send.call(this,m)};"
+    let silentPong = "const send=MessagePort.prototype.postMessage;MessagePort.prototype.postMessage=function(m){if(m?.type==='pong'&&!window.go)return;return send.call(this,m)};"
     let loops = Self.another(card(silentPong)), cut = Self.another(card(silentPong))
     let repeats = Self.another(card("""
       const send=MessagePort.prototype.postMessage;
@@ -299,14 +304,14 @@ extension Runner {
         if(m?.type==='ready'&&!window.again){window.again=setInterval(()=>send.call(this,{type:'ready'}),200)}
       };
       """))
-    var before: [String: String] = [:], ended: [String: String] = [:], answered: [String: Int] = [:], again: [String: Bool] = [:], reasons: [String: String] = [:]
+    var before: [String: String] = [:], started: [String: Bool] = [:], ended: [String: String] = [:], answered: [String: Int] = [:], again: [String: Bool] = [:], reasons: [String: String] = [:]
     var cutUnanswered = 0.0
     for (name, html) in [("loops", loops), ("cut", cut), ("repeats", repeats)] {
       guard let (card, _, _) = await begun(html, for: "live-then-loop", same: true) else { return }
       let pid = process(card)
       before[name] = card.word
       if name != "repeats", card.word == "live", let web = card.web {
-        _ = await inner(web, "setTimeout(()=>{for(;;);},0);1")
+        started[name] = await inner(web, "setTimeout(()=>{for(;;);},0);setTimeout(()=>{window.go=1},200);1") == 1
       }
       if name == "cut" {
         let start = CACurrentMediaTime()
@@ -327,8 +332,83 @@ extension Runner {
       reasons[name] = refusal ?? "none"
       if let next { await shut(next) }
     }
-    say(["way": "live-then-loop", "state": "closed", "before": before, "ended": ended, "cut unanswered": cutUnanswered,
-      "answered": answered, "again": again, "reasons": reasons])
+    say(["way": "live-then-loop", "state": "closed", "before": before, "started": started, "ended": ended,
+      "cut unanswered": cutUnanswered, "answered": answered, "again": again, "reasons": reasons])
+  }
+
+  /// Cold-starting ColorPickerUIService on an overloaded simulator can drop the very first presentation of
+  /// UIColorPickerViewController (with or without NomadHubCard). Warm it once with a plain system picker so the
+  /// card's own rows test the card rather than the simulator's service startup.
+  private func warmColorService(for way: String) async -> Bool {
+    if colorWarmed { return true }
+    while parent.presentedViewController != nil {
+      parent.dismiss(animated: false)
+      await Self.pause(0.05)
+    }
+    let start = CACurrentMediaTime()
+    for attempt in 1...3 {
+      let picker = UIColorPickerViewController()
+      parent.present(picker, animated: true)
+      let limit = CACurrentMediaTime() + 10
+      var ready = false
+      while CACurrentMediaTime() < limit {
+        if picker.presentingViewController != nil, !picker.isBeingPresented, picker.viewIfLoaded?.window != nil {
+          ready = true
+          break
+        }
+        await Self.pause(0.05)
+      }
+      if ready {
+        let took = Int((CACurrentMediaTime() - start) * 1000)
+        parent.dismiss(animated: false)
+        for _ in 0..<60 where parent.presentedViewController != nil { await Self.pause(0.05) }
+        UIViewController.windows = []
+        UIViewController.asked = []
+        colorWarmed = true
+        say(["warm": "color", "took": took, "tries": attempt])
+        return true
+      }
+      if parent.presentedViewController != nil {
+        parent.dismiss(animated: false)
+        for _ in 0..<60 where parent.presentedViewController != nil { await Self.pause(0.05) }
+      }
+      await Self.pause(0.5)
+    }
+    UIViewController.windows = []
+    UIViewController.asked = []
+    say(["failed": way, "reason": "ColorPickerUIService never appeared in a window"])
+    return false
+  }
+
+  /// One touch of the check mark in the date window closes the window, while the card stays and remains live.
+  private func dateCheck() async {
+    guard let (card, _) = await live("<style>body{margin:0}input{display:block;width:300px;height:60px}</style><input type=date>", for: "date-check"),
+      let web = card.web, let window = web.window else { return }
+    await Self.pause(0.7)
+    await Finger.tap(web.convert(CGPoint(x: 150, y: 30), to: nil), in: window)
+    for _ in 0..<100 where screens().count < 2 { await Self.pause(0.05) }
+    await Self.pause(0.7)
+    guard let pop = above.last, let popWindow = pop.viewIfLoaded?.window else {
+      say(["way": "date-check", "state": card.word, "found": false, "above": Array(screens().dropFirst()), "stays": false, "left": await left(after: card)])
+      return
+    }
+    func checkmark(in view: UIView) -> UIButton? {
+      if view.isHidden || view.alpha < 0.01 { return nil }
+      if let button = view as? UIButton {
+        let image = button.currentImage?.description ?? button.configuration?.image?.description ?? ""
+        if image.contains("checkmark") { return button }
+      }
+      for sub in view.subviews { if let found = checkmark(in: sub) { return found } }
+      return nil
+    }
+    let mark = checkmark(in: pop.view)
+    if let mark {
+      await Finger.tap(mark.convert(CGPoint(x: mark.bounds.midX, y: mark.bounds.midY), to: nil), in: popWindow)
+      for _ in 0..<100 where pop.presentingViewController != nil { await Self.pause(0.05) }
+      await Self.pause(1.5)
+    }
+    let aboveAfter = Array(screens().dropFirst()), stays = card.viewIfLoaded?.window != nil, state = card.word
+    say(["way": "date-check", "state": state, "found": mark != nil, "above": aboveAfter, "stays": stays, "left": await left(after: card)])
   }
 
   /// A window of the system takes the first press on "Готово", so a card must not open the next by itself; two fields that

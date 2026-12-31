@@ -245,10 +245,12 @@ REST = {
         and l["loaded"] and l["before"] > 2 and l["asked"] > 0 and l["unanswered"] <= 2,
     # saying "live" once, or again and again, without a pong does not keep a silent card from being remembered
     "live-then-loop": lambda l: l["before"] == {"loops": "live", "cut": "live", "repeats": "live"}
+        and l["started"] == {"loops": True, "cut": True}
         and l["ended"] == {"loops": "silent", "cut": "live", "repeats": "silent"}
         and l["cut unanswered"] > 2 and l["answered"] == {"loops": 0, "cut": 0, "repeats": 0}
         and l["again"] == {"loops": False, "cut": False, "repeats": False}
         and l["reasons"] == {"loops": "silent", "cut": "silent", "repeats": "silent"},
+    "date-check": lambda l: (l["state"], l["found"], l["above"], l["stays"], l["left"]) == ("live", True, [], True, []),
     # one touch, then the card asks again and again: one window comes, and after it neither the next nor the keyboard
     **{f"menus {kind}": calm for kind in WANTS},
     "typing": lambda l: (l["state"], l["before"], l["after"], l["at"], l["left"]) == ("live", True, True, 17, []),
@@ -257,7 +259,7 @@ REST = {
     "color": twice("ColorPicker"),
     "many": twice("NavigationController"),
 }
-SCREEN = ("no-bubble", "over", "early", "answers", "name", "line", "busy-death", "once", "late", "live-before-pong", "live-then-loop", "typing")
+SCREEN = ("no-bubble", "over", "early", "answers", "name", "line", "busy-death", "once", "late", "live-before-pong", "live-then-loop", "date-check", "typing")
 MENUS = [f"menus {kind}" for kind in WANTS]
 FIELDS = ("select", "date", "color", "many")  # the group "pickers"
 
@@ -496,6 +498,8 @@ def report(name, lines, wrong, names, took):
         print(f"       seen: {' '.join(out)}")
     if late := [f"{line['late']} ({line['took']} ms)" for line in lines if "late" in line]:
         print(f"       not begun in time, made again: {' '.join(late)}")
+    if warm := [f"{line['warm']} ({line['took']} ms, try {line['tries']})" for line in lines if "warm" in line]:
+        print(f"       warmed: {' '.join(warm)}")
     judged = [line for line in ways if "ends" in line]
     if judged:
         ended = {state: " ".join(line["way"] for line in judged if line["state"] == state)

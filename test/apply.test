@@ -1189,6 +1189,30 @@ class Card(unittest.TestCase):
             lines = [{"way": "late", "state": "refused", "reason": reason}, {"end": "row", "hits": []}]
             self.assertIn(("stand", f"late: refused ({reason})"), stand.judge(lines, []))
 
+    def test_color_warmup_and_live_then_loop_start_check(self):
+        sys.path.insert(0, str(ROOT / "test/card"))
+        import stand
+
+        look = stand.judge_the_rest("color")
+        warm = {"warm": "color", "took": 3290, "tries": 1}
+        color_ok = {"way": "color", "state": "live", "above": [["UIColorPickerViewController"]] * 2, "left": []}
+        self.assertEqual(look([warm, color_ok, {"end": "row", "hits": []}], []), [])
+        failed = {"failed": "color", "reason": "ColorPickerUIService never appeared in a window"}
+        self.assertEqual(look([failed, {"end": "row", "hits": []}], []),
+                         [("stand", "color: ColorPickerUIService never appeared in a window")])
+        loop_row = {
+            "way": "live-then-loop", "state": "closed",
+            "before": {"loops": "live", "cut": "live", "repeats": "live"},
+            "started": {"loops": True, "cut": True},
+            "ended": {"loops": "silent", "cut": "live", "repeats": "silent"},
+            "cut unanswered": 2.2,
+            "answered": {"loops": 0, "cut": 0, "repeats": 0},
+            "again": {"loops": False, "cut": False, "repeats": False},
+            "reasons": {"loops": "silent", "cut": "silent", "repeats": "silent"},
+        }
+        self.assertTrue(stand.REST["live-then-loop"](loop_row))
+        self.assertFalse(stand.REST["live-then-loop"]({**loop_row, "started": {"loops": False, "cut": True}}))
+
     def test_the_stand_runs_beside_no_code_of_upstreams_and_nothing_is_attested_without_it(self):
         jobs = jobs_of(WORKFLOW)[1]
         self.assertIn("python3 -Iu test/card/stand.py", jobs["card"])

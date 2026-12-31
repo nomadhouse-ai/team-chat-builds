@@ -37,6 +37,7 @@ final class StandScene: UIResponder, UIWindowSceneDelegate {
   var opened: Int { get }
   var unansweredSteps: Double { get }
   func done()
+  func touch()
 }
 
 /// What to run, against which copy. `linger` is how long to wait for a request that is expected, `again` whether an
@@ -112,6 +113,7 @@ struct Job: Decodable {
   static let proxy: UInt16 = 46_000 // where the copies whose proxy is watched look for it
   let parent: UIViewController
   private(set) var tried = 0, bad = 0 // of the attacks on the card: a person cannot read a hundred lines
+  private var began: Double? // seconds until WebKit had a process for the card that opens
   private let listeners = Listeners()
   private var ports: (web: UInt16, udp: UInt16)?
   private var job = Job()
@@ -163,6 +165,7 @@ struct Job: Decodable {
   func wait(_ card: Card, past word: String, for way: String, dies: Bool = false) async -> (took: Double, page: Bool)? {
     let start = CACurrentMediaTime()
     var page = false, killed = false
+    began = nil
     while card.word == word {
       // The copy with the check taken away stays live past the card's own five unanswered seconds.
       if word == "live", card.unansweredSteps > 5 { break }
@@ -172,6 +175,7 @@ struct Job: Decodable {
         await shut(card)
         return nil
       }
+      if began == nil, card.web != nil, process(card) > 1 { began = CACurrentMediaTime() - start }
       if dies, !killed {
         let pid = process(card)
         if pid > 1 { killed = true; kill(pid, SIGKILL) }
@@ -221,6 +225,7 @@ struct Job: Decodable {
 
   private func one(_ way: Way, dies: Bool = false) async {
     guard let (card, took, page) = await begun(way.html, for: way.name, dies: dies, again: job.again) else { return }
+    let appeared = began // when WebKit had a process for it: before that nothing is the card's fault
     let pid = process(card)
     if way.ends.contains("live") {
       // An observation window for requests on their way, even when the card stays live.
@@ -237,7 +242,7 @@ struct Job: Decodable {
     say([
       "way": way.name, "state": card.word, "took": Int(took * 1000), "hits": hits, "ends": way.ends.sorted(),
       "opened": card.opened, "history": (web?.backForwardList.backList.count ?? 0) + (web?.backForwardList.forwardList.count ?? 0),
-      "url": web?.url?.absoluteString ?? "", "page without delegate": page, "unanswered": card.unansweredSteps,
+      "url": web?.url?.absoluteString ?? "", "page without delegate": page, "unanswered": card.unansweredSteps, "process": Int((appeared ?? -1) * 1000),
     ])
     await shut(card)
     // A simulator lets a loop run on after its card is closed (R-702), and the next attacks need the processor.

@@ -2,11 +2,11 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:buzz/features/channels/channel_identity_names_provider.dart';
 import 'package:buzz/features/channels/channel_messages_provider.dart';
 import 'package:buzz/features/channels/thread_replies_provider.dart';
 import 'package:buzz/features/channels/timeline_message.dart';
 import 'package:buzz/shared/crypto/event_signing.dart';
-import 'package:buzz/shared/profile/user_cache_provider.dart';
 import 'package:buzz/shared/relay/nostr_models.dart';
 import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
@@ -19,6 +19,9 @@ import 'card_bots.dart';
 const _screen = MethodChannel('nomadhub/card');
 final _hex = RegExp(r'^[0-9a-f]{64}$');
 final _controls = RegExp(r'[\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]');
+// Spaces, marks of direction and joining, and the letters that are drawn as nothing.
+final _unseen = RegExp(r'[\p{Z}\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}\u2800]', unicode: true);
+var _opening = false; // a second tap before the screen is there is the same tap
 @visibleForTesting int debugCardChecks = 0, debugCardBytes = 0;
 
 // NostrEvent equality compares only ids. Bind a result to the object and all
@@ -92,10 +95,10 @@ class _Limited implements Sink<List<int>> {
   int used = 0;
   @override
   void add(List<int> chunk) {
+    if (kDebugMode) debugCardBytes += chunk.length; // the refused chunk too
     if (used + chunk.length > bytes.length) throw const FormatException();
     bytes.setRange(used, used + chunk.length, chunk);
     used += chunk.length;
-    if (kDebugMode) debugCardBytes += chunk.length;
   }
   @override
   void close() {}
@@ -120,7 +123,8 @@ String _unpack(_Card card) {
 Widget? cardButton(WidgetRef ref, TimelineMessage row, String channel,
     {required bool live, bool thread = false, List<String>? debugBots}) {
   final bots = kDebugMode && debugBots != null ? debugBots : cardBots;
-  if (!live || defaultTargetPlatform != TargetPlatform.iOS || bots.isEmpty ||
+  // In a thread somebody else's row must not even ask the relay for the replies.
+  if (!live || defaultTargetPlatform != TargetPlatform.iOS || bots.isEmpty || (thread && !bots.contains(row.pubkey)) ||
       !row.tags.any((t) => t.firstOrNull == 'message-data')) return null;
   final feed = channelMessagesProvider(channel);
   _Card? read(bool watch) {
@@ -147,15 +151,17 @@ Widget? cardButton(WidgetRef ref, TimelineMessage row, String channel,
       Icon(Icons.play_arrow_outlined), Flexible(child: Text('Открыть живую карточку')),
     ]),
     onPressed: () async {
+      if (_opening) return;
+      _opening = true;
       try {
         final card = read(false)!;
-        final name = ref.read(userCacheProvider)[card.signer]?.label ?? card.signer;
-        final clean = name.replaceAll(_controls, '').trim();
+        final name = ref.read(channelIdentityNamesProvider(channel)).labelFor(card.signer); // as the feed shows it
+        final clean = name.replaceAll(_unseen, '').isEmpty ? card.signer : name.replaceAll(_controls, '').trim();
         if (await _screen.invokeMethod<bool>('open', {
-          'html': _unpack(card), 'bot': String.fromCharCodes((clean.isEmpty ? card.signer : clean).runes.take(40)),
+          'html': _unpack(card), 'bot': String.fromCharCodes(clean.runes.take(40)),
           'dark': Theme.of(context).brightness == Brightness.dark,
         }) == true) return;
-      } catch (_) {}
+      } catch (_) {} finally { _opening = false; }
       if (context.mounted) ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('Карточка не открылась. Числа — на картинке в сообщении.')),
       );

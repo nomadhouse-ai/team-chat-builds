@@ -11,8 +11,7 @@ extension NomadHubCard {
     FlutterMethodChannel(name: "nomadhub/card", binaryMessenger: registrar.messenger()).setMethodCallHandler { call, result in
       guard call.method == "open" else { return result(FlutterMethodNotImplemented) }
       guard let said = call.arguments as? [String: Any], let html = said["html"] as? String,
-        let bot = said["bot"] as? String, let parent = registrar.viewController
-      else { return result(false) }
+        let bot = said["bot"] as? String, let parent = registrar.viewController else { return result(false) }
       open(html, from: bot, dark: said["dark"] as? Bool ?? false, over: parent) { result($0) }
     }
   }
@@ -22,7 +21,7 @@ extension NomadHubCard {
 /// A live card of a bot's message on the whole screen. Its HTML is held to be hostile: it runs in a frame of its own
 /// inside a page of ours, in a web view of its own, and nothing is loaded until every guard has said that it stands.
 /// The app listens to nothing here: it asks our page how the card is, and takes for an answer only what it knows.
-final class NomadHubCard: UIViewController, WKNavigationDelegate, WKUIDelegate {
+final class NomadHubCard: UIViewController, WKNavigationDelegate, WKUIDelegate, UIGestureRecognizerDelegate {
   enum State { case opening, live, broken, silent, closed }
 
   private(set) static weak var shown: NomadHubCard?
@@ -31,19 +30,19 @@ final class NomadHubCard: UIViewController, WKNavigationDelegate, WKUIDelegate {
   private(set) var web: WKWebView?
   private(set) var opened = 0 // the navigations let through, of the two that make a page
   private let html: String, dark: Bool
-  private var loaded = false
-  private var asked = 0, answered = 0
+  private var touched = false // and nothing has come over the card since
+  private var keyboards = 0 // that came since the last touch
+  private weak var window: UIViewController? // that came last
+  private var loaded = false, asked = 0, answered = 0
   private var unanswered = 0.0 // seconds, counted by this app's own steps: asleep, it counts nothing
   private var answer: ((Bool) -> Void)?
 
   /// Answers once: true when the card is on the screen; false when another one is, or still leaves, when this one is
   /// longer than any the bridge sends or has once stopped answering, or when iOS does not show it.
-  static func open(
-    _ html: String, from bot: String, dark: Bool, over parent: UIViewController, answer: @escaping (Bool) -> Void
-  ) {
+  static func open(_ html: String, from bot: String, dark: Bool, over parent: UIViewController, answer: @escaping (Bool) -> Void) {
     guard shown == nil, html.utf8.count <= 128 * 1024, !silent.contains(html.hashValue) else { return answer(false) }
     let card = NomadHubCard(html, from: bot, dark: dark)
-    let screen = UINavigationController(rootViewController: card)
+    let screen = Screen(rootViewController: card)
     screen.modalPresentationStyle = .fullScreen
     screen.overrideUserInterfaceStyle = dark ? .dark : .light
     var top = parent
@@ -71,6 +70,7 @@ final class NomadHubCard: UIViewController, WKNavigationDelegate, WKUIDelegate {
     super.viewDidLoad()
     view.backgroundColor = .systemBackground
     contentUnavailableConfiguration = UIContentUnavailableConfiguration.loading()
+    NotificationCenter.default.addObserver(self, selector: #selector(keyboard), name: UIResponder.keyboardWillShowNotification, object: nil)
     ask()
     // Before iOS 26 WebKit takes the rules, but does not apply them to `preconnect`.
     guard #available(iOS 26, *), let rules = WKContentRuleListStore.default() else { return end(.broken) }
@@ -109,8 +109,7 @@ final class NomadHubCard: UIViewController, WKNavigationDelegate, WKUIDelegate {
         var exceptions = !proxy.matchDomains.isEmpty // and `excludedDomains` reads this same list, so the other is asked of C
         nw_proxy_config_enumerate_excluded_domains(proxy._nw) { _ in exceptions = true }
         return !proxy.allowFailover && !exceptions
-      })
-    else { return nil }
+      }) else { return nil }
     return web
   }
 
@@ -124,6 +123,9 @@ final class NomadHubCard: UIViewController, WKNavigationDelegate, WKUIDelegate {
     web.isOpaque = false
     web.translatesAutoresizingMaskIntoConstraints = false
     view.addSubview(web)
+    let touches = UITapGestureRecognizer() // recognizes nothing, only sees them
+    touches.delegate = self
+    web.addGestureRecognizer(touches)
     let safe = view.safeAreaLayoutGuide
     NSLayoutConstraint.activate([
       line.topAnchor.constraint(equalTo: safe.topAnchor), line.heightAnchor.constraint(equalToConstant: 1),
@@ -139,12 +141,47 @@ final class NomadHubCard: UIViewController, WKNavigationDelegate, WKUIDelegate {
     answer = nil
   }
 
-  /// WebKit shows its own small windows over the card: a list, a date, a bubble with the card's words that nobody asked
-  /// for. "Готово" stays within reach under each of them.
-  override func present(_ other: UIViewController, animated: Bool, completion: (() -> Void)? = nil) {
+  func gestureRecognizer(_ gesture: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+    (touched, keyboards) = (true, 0)
+    return false
+  }
+
+  /// WebKit shows its own small windows over the card: a list, a date, a color, a bubble with the card's words. One for each
+  /// touch of the card: they take the first press on "Готово", so a card that opens the next by itself could not be closed.
+  private func admits(_ other: UIViewController) -> Bool {
+    guard touched, window?.presentingViewController == nil else { calm(); return false }
+    (touched, window) = (false, other)
     if other.modalPresentationStyle == .popover, let bar = navigationController?.navigationBar,
       let over = other.popoverPresentationController { over.passthroughViews = [bar] + (over.passthroughViews ?? []) } // first: the card's own view reaches under the bar
-    super.present(other, animated: animated, completion: completion)
+    return true
+  }
+  /// Each field that takes the focus brings the keyboard anew. Many in a row, and iOS has no time left for a press on "Готово".
+  @objc private func keyboard() {
+    guard UIApplication.shared.applicationState == .active else { return } // it comes back with the app
+    keyboards += 1
+    if keyboards >= 20 { touched = false; web?.endEditing(true) } // at once: a queued block waits behind all that WebKit has gathered
+  }
+  override func viewWillTransition(to size: CGSize, with coordinator: UIViewControllerTransitionCoordinator) {
+    super.viewWillTransition(to: size, with: coordinator)
+    coordinator.animate(alongsideTransition: nil) { [weak self] _ in self?.keyboards = 0 } // the phone was turned
+  }
+  /// Takes the focus away. While a field has it, WebKit lets the card's code open the next one; without it only a touch does.
+  private func calm() {
+    DispatchQueue.main.async { [weak self] in
+      guard let self, !touched else { return }
+      web?.endEditing(true)
+    }
+  }
+  // WebKit asks the card for a list and a bubble, and the topmost screen for a date, a color and a list of many choices.
+  override func present(_ other: UIViewController, animated: Bool, completion: (() -> Void)? = nil) {
+    if admits(other) { super.present(other, animated: animated, completion: completion) }
+  }
+  private final class Screen: UINavigationController {
+    // While the card lives, or WebKit would ask the window on top for the next one, past us.
+    override var presentedViewController: UIViewController? { (viewControllers.first as? NomadHubCard)?.web == nil ? super.presentedViewController : nil }
+    override func present(_ other: UIViewController, animated: Bool, completion: (() -> Void)? = nil) {
+      if let card = viewControllers.first as? NomadHubCard, card.admits(other) { super.present(other, animated: animated, completion: completion) }
+    }
   }
 
   // MARK: How the card is
@@ -170,8 +207,7 @@ final class NomadHubCard: UIViewController, WKNavigationDelegate, WKUIDelegate {
   private func heard(_ said: Any?) {
     guard state == .opening || state == .live, let said else { return } // no answer is not a wrong one: time runs on
     guard let said = said as? [Any], said.count == 2, let word = said[0] as? String, let pong = said[1] as? Int,
-      (0...asked).contains(pong), ["opening", "live"].contains(word)
-    else { return end(.broken) }
+      (0...asked).contains(pong), ["opening", "live"].contains(word) else { return end(.broken) }
     if pong > answered { (answered, unanswered) = (pong, 0) }
     guard word == "live", state == .opening else { return }
     guard opened == 2 else { return end(.broken) } // a delegate nobody asked
@@ -186,8 +222,10 @@ final class NomadHubCard: UIViewController, WKNavigationDelegate, WKUIDelegate {
     web?.stopLoading()
     web?.removeFromSuperview()
     web = nil
+    // Its loop runs on after it is closed, and another would take one more core. Closed while it is silent for two seconds
+    // already, it is such a card too; a slow one that a person did not wait for is not.
+    if how == .silent ? opened > 0 : how == .closed && loaded && unanswered > 2 { Self.silent.insert(html.hashValue) }
     guard how != .closed else { return }
-    if how == .silent, opened > 0 { Self.silent.insert(html.hashValue) } // its loop runs on after it is closed, and another would take one more core
     var message = UIContentUnavailableConfiguration.empty()
     message.text = how == .broken ? "Карточка не открылась." : "Карточка не отвечает."
     message.secondaryText = how == .broken ? "Числа — на картинке в сообщении." : "Закройте её и сверните приложение на минуту: иначе она тратит батарею."
@@ -208,12 +246,11 @@ final class NomadHubCard: UIViewController, WKNavigationDelegate, WKUIDelegate {
     decisionHandler: @escaping @MainActor @Sendable (WKNavigationActionPolicy) -> Void
   ) {
     let ours = opened < 2 && action.request.url?.absoluteString == ["about:blank", "about:srcdoc"][opened]
-    if ours { opened += 1 }
+    if ours { (opened, unanswered) = (opened + 1, 0) } // WebKit began late, the card did not
     decisionHandler(ours ? .allow : .cancel)
   }
 
   func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) { (loaded, unanswered) = (true, 0) }
-
   func webViewWebContentProcessDidTerminate(_ webView: WKWebView) { end(.silent) }
 
   func webView(
@@ -233,9 +270,8 @@ final class NomadHubCard: UIViewController, WKNavigationDelegate, WKUIDelegate {
   private func page() -> String {
     """
     <!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1">
-    \(Self.policy)<style>:root{color-scheme:light dark}html,body{margin:0;height:100%}
-    iframe{display:block;width:100%;min-height:100%;border:0}
-    </style><body><script>
+    \(Self.policy)<style>:root{color-scheme:light dark}html,body{margin:0;height:100%}iframe{display:block;width:100%;min-height:100%;border:0}</style>
+    <body><script>
     const { port1, port2 } = new MessageChannel(), frame = document.createElement("iframe");
     let word = "opening", asked = 0, pong = 0;
     const whole = (n, from, to) => Number.isInteger(n) && n >= from && n <= to;
@@ -282,8 +318,7 @@ final class NomadHubCard: UIViewController, WKNavigationDelegate, WKUIDelegate {
   ]
   private static func theme(dark: Bool) -> String {
     ":root{color-scheme:\(dark ? "dark" : "light");--radius:10px;--font-sans:-apple-system,system-ui,sans-serif;"
-      + "--font-mono:ui-monospace,Menlo,monospace;"
-      + colors.map { "--\($0.key):#\(dark ? $0.value.1 : $0.value.0)" }.joined(separator: ";") + "}"
+      + "--font-mono:ui-monospace,Menlo,monospace;" + colors.map { "--\($0.key):#\(dark ? $0.value.1 : $0.value.0)" }.joined(separator: ";") + "}"
   }
 
   // Both are the bridge's, letter for letter (CAGE of card-view.ts and card-frame.js); test/apply.test holds their sums.

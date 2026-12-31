@@ -1,14 +1,16 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 import 'dart:typed_data';
 
+import 'package:buzz/features/channels/channel_identity_names_provider.dart';
 import 'package:buzz/features/channels/channel_messages_provider.dart';
 import 'package:buzz/features/channels/thread_replies_provider.dart';
 import 'package:buzz/features/channels/timeline_message.dart';
 import 'package:buzz/nomadhub/card.dart';
 import 'package:buzz/shared/crypto/event_signing.dart';
-import 'package:buzz/shared/profile/user_cache_provider.dart';
+import 'package:buzz/shared/identity_names/identity_names.dart';
 import 'package:buzz/shared/profile/user_profile.dart';
 import 'package:buzz/shared/relay/nostr_models.dart';
 import 'package:crypto/crypto.dart';
@@ -49,11 +51,11 @@ String _data({Map<String, dynamic> fields = const {}, Map<String, dynamic> outer
     jsonEncode({'schema': 'nomadhouse.card', 'version': '1', 'payload': {..._payload(), ...fields}, ...outer});
 
 NostrEvent _event({String? secret, NostrEvent? edit, String? data, String room = _channel,
-    int? kind, int? time, bool picture = true, bool tag = true, List<List<String>> extra = const []}) =>
+    int? kind, int? time, bool picture = true, bool tag = true, String text = 'Sample', List<List<String>> extra = const []}) =>
     NostrEvent.fromJson(signNostrEvent(
       secretKey: secret ?? _bot, kind: kind ?? (edit == null ? 9 : 40003),
       createdAt: time ?? (edit == null ? 100 : 101),
-      content: 'Sample\n\n![Card](<$_url>)',
+      content: '$text\n\n![Card](<$_url>)',
       tags: [
         if (room.isNotEmpty) ['h', room],
         if (edit != null) ['e', edit.id],
@@ -80,19 +82,17 @@ class _Feed extends ChannelMessagesNotifier {
   void publish(List<NostrEvent> next) => state = AsyncData(next);
 }
 
-class _Profiles extends UserCacheNotifier {
-  @override
-  Map<String, UserProfile> build() => {
-    _key: UserProfile(pubkey: _key, displayName: 'Bot\n\u202e' + 'a' * 50, ownerPubkey: _owner),
-    _owner: UserProfile(pubkey: _owner, displayName: 'Other', declaresAgent: true),
-  };
-}
+// The app's own rules for names, over a room with the bot and one more member.
+IdentityNames _names(String bot, String other) => IdentityNameSources(profiles: {
+  _key: UserProfile(pubkey: _key, displayName: bot, ownerPubkey: _owner),
+  _owner: UserProfile(pubkey: _owner, displayName: other, declaresAgent: true),
+}).scope([_key, _owner]);
 
 // Only the event sources and the native receiver are fixtures.
 Future<_Feed> _show(WidgetTester tester, NostrEvent original, {
   NostrEvent? edit, List<NostrEvent>? channel, List<NostrEvent>? thread,
   bool loaded = true, bool live = true, bool dark = false, List<String>? bots,
-  String? author, VoidCallback? pictureTap,
+  String? author, VoidCallback? pictureTap, IdentityNames? names, VoidCallback? asked,
 }) async {
   final shown = edit ?? original;
   final row = TimelineMessage(id: original.id, pubkey: author ?? original.pubkey,
@@ -104,9 +104,11 @@ Future<_Feed> _show(WidgetTester tester, NostrEvent original, {
     key: UniqueKey(),
     overrides: [
       channelMessagesProvider(_channel).overrideWith(() => feed),
-      userCacheProvider.overrideWith(_Profiles.new),
-      if (thread != null) threadReplySourcesProvider(args).overrideWithValue(
-        (relay: AsyncData(thread), live: const <NostrEvent>[], local: const <NostrEvent>[])),
+      channelIdentityNamesProvider(_channel).overrideWithValue(names ?? _names('Bot\n\u202e' + 'a' * 50, 'Other')),
+      if (thread != null) threadReplySourcesProvider(args).overrideWith((ref) {
+        asked?.call();
+        return (relay: AsyncData(thread), live: const <NostrEvent>[], local: const <NostrEvent>[]);
+      }),
     ],
     child: MaterialApp(theme: dark ? ThemeData.dark() : ThemeData.light(),
       home: Scaffold(body: Consumer(builder: (context, ref, _) => Column(children: [
@@ -255,6 +257,65 @@ void main() {
     expect(_button, findsNothing);
   }, variant: ios);
 
+  testWidgets('thread: a stranger with a card asks the relay for nothing', (tester) async {
+    var asked = 0;
+    final reply = [['e', 'd' * 64, '', 'reply']];
+    final foreign = _event(secret: _other, extra: reply), own = _event(extra: reply);
+    await _show(tester, foreign, thread: [foreign], asked: () => asked++);
+    expect(_button, findsNothing);
+    expect(asked, 0);
+    await _show(tester, own, thread: [own], asked: () => asked++);
+    expect(_button, findsOneWidget);
+    expect(asked, 1);
+  }, variant: ios);
+
+  testWidgets('a row that still shows the text before the edit has no button', (tester) async {
+    final original = _event(), edit = _event(edit: original, text: 'Other words');
+    await _show(tester, original, edit: edit);
+    expect(_button, findsOneWidget);
+    await _show(tester, original, edit: NostrEvent.fromJson({...edit.toJson(), 'content': original.content}),
+      channel: [original, edit]);
+    expect(_button, findsNothing);
+  }, variant: ios);
+
+  testWidgets('the name is the one of the feed, and one that cannot be seen is no name', (tester) async {
+    Future<String> title(IdentityNames names) async {
+      _calls.clear();
+      await _show(tester, _event(), names: names);
+      await tester.tap(_button);
+      await tester.pump();
+      return _calls.single.arguments['bot'] as String;
+    }
+    expect(await title(_names('Same', 'Other')), 'Same');
+    final twins = _names('Same', 'Same');
+    expect(twins.labelFor(_key), isNot('Same'));
+    expect(await title(twins), twins.labelFor(_key));
+    for (final empty in ['\u200b', '\u2060\u200d', '\u3164', '\u115f\u1160\uffa0', '\u2800', '\u034f', '\ufe0f', '\u{e0041}', '\u202e\n']) {
+      expect(await title(_names(empty, 'Other')), _key.substring(0, 40), reason: jsonEncode(empty));
+    }
+    expect(await title(_names('Бот 🍋', 'Other')), 'Бот 🍋');
+  }, variant: ios);
+
+  testWidgets('a second tap while the card opens is the same tap', (tester) async {
+    final there = Completer<bool>();
+    _messenger.setMockMethodCallHandler(_screen, (call) {
+      _calls.add(call);
+      return there.future;
+    });
+    await _show(tester, _event());
+    await tester.tap(_button);
+    await tester.pump();
+    await tester.tap(_button);
+    await tester.pump();
+    expect(_calls, hasLength(1));
+    there.complete(true);
+    await tester.pump();
+    expect(find.text(_failed), findsNothing);
+    await tester.tap(_button);
+    await tester.pump();
+    expect(_calls, hasLength(2), reason: 'it can be opened again');
+  }, variant: ios);
+
   testWidgets('a tap before the next frame reads the feed again', (tester) async {
     final original = _event(), edit = _event(edit: original);
     for (final replacement in <List<NostrEvent>>[
@@ -344,7 +405,8 @@ void main() {
       await tester.pump();
       expect(_calls, isEmpty, reason: entry.key);
       expect(find.text(_failed), findsOneWidget, reason: entry.key);
-      expect(debugCardBytes - before, lessThanOrEqualTo(entry.value['size'] ?? raw.length));
+      // What was unpacked, taken or refused: the claim and the one piece (64 KB) that went over it.
+      expect(debugCardBytes - before, lessThanOrEqualTo((entry.value['size'] as int? ?? raw.length) + 65536), reason: entry.key);
     }
   }, variant: ios);
 

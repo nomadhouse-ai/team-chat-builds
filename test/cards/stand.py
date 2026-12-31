@@ -72,12 +72,16 @@ STAYS = 50
 # The same of its blocks of memory over 128 KB alone: they stood still in all eight measures of the app as it is, and one bomb
 # left whole is 17.
 WHOLE = 10
-# Bombs kept on purpose: the plugin unpacks each whole and holds on to it, then goes on as it is. `transfer(0)` gives the memory back at once.
-KEEPS = ("export async function unpack({ html, size, sha256 }) {\n", """  const whole = new Blob([Uint8Array.from(atob(html), (letter) => letter.charCodeAt(0))]).stream().pipeThrough(new DecompressionStream("gzip"));
-  const kept = (globalThis.standKept ??= []);
-  kept.push(await new Response(whole).arrayBuffer());
+# Bombs kept on purpose: the plugin unpacks each whole and holds on to it, then goes on as it is. Only those of the row that asks,
+# by the first letters of the archive, for the feed may still show some of a row before. `transfer(0)` gives the memory back at once.
+KEEPS = ("export async function unpack({ html, size, sha256 }) {\n", """  if (html.startsWith("OF THIS ROW")) {
+    const whole = new Blob([Uint8Array.from(atob(html), (letter) => letter.charCodeAt(0))]).stream().pipeThrough(new DecompressionStream("gzip"));
+    const kept = (globalThis.standKept ??= []);
+    kept.push(await new Response(whole).arrayBuffer());
+    HOW
+  }
 """)
-KEPT = {"every one": "", "the last three": "  if (kept.length > 3) kept.shift().transfer(0);\n", "each for 20 s": "  setTimeout(() => kept.shift().transfer(0), 20000);\n"}
+KEPT = {"every one": "", "the last three": "if (kept.length > 3) kept.shift().transfer(0);", "each for 20 s": "setTimeout(() => kept.shift().transfer(0), 20000);"}
 # What a card may do to have the system say something over the app: by its own word, and by an empty field that must not be.
 BUBBLES = {f"{ask} {place}": f"""setTimeout(() => {{
   const form = make("form", {{}}, {to}), field = make("input", {{ required: true, style: "height:40px" }}, form), button = make("button", {{}}, form);
@@ -149,12 +153,21 @@ def event(secret, kind, tags, content):
 SO_ISDEFUNCT = 0x1101  # from the private header of Apple's kernel, bsd/sys/socket_private.h
 
 
+def standing(server, address):
+    """Whether this socket is still ours, and whether macOS ended it: such a one keeps its address and has a mark. One closed in
+    here has neither."""
+    ours, ended = False, 0
+    with contextlib.suppress(OSError):
+        ours = server.getsockname()[:2] == address
+        ended = server.getsockopt(socket.SOL_SOCKET, SO_ISDEFUNCT)  # no other system knows it
+    return ours, bool(ended)
+
+
 def keep(what, family, kind, address, turn, lost=lambda what: lambda: None):
     """Starts a listener that lasts as long as the stand; `turn` takes one call from the socket. Once a reader got EBADF, and the
     stand was without names from then on (JOY-11105). So after any error the listener opens its socket again. It is away from
     `lost(what)` until what that returned is called: before the thread is there, and until the port is ours again.
-    It says who ended the socket: one that macOS ends (sodefunct in its kernel) gives EBADF too, but keeps its address and a
-    mark; one closed in here has neither."""
+    It says who ended the socket: one that macOS ends (sodefunct in its kernel) gives EBADF too."""
     def opened():
         server = socket.socket(family, kind)
         try:
@@ -182,10 +195,7 @@ def keep(what, family, kind, address, turn, lost=lambda what: lambda: None):
                     turn(server)
             except Exception as error:  # whatever it is, nobody listens now
                 back = lost(what)
-                try:
-                    ours, ended = server.getsockname()[:2] == address, server.getsockopt(socket.SOL_SOCKET, SO_ISDEFUNCT)
-                except OSError:
-                    ours, ended = False, 0
+                ours, ended = standing(server, address)
                 # A number that is not ours any more may be another socket's by now, so that one is left alone.
                 server.close() if ours else server.detach()
                 who = "macOS ended it" if ended else "nobody ended it" if ours else "it was closed in this process"
@@ -254,8 +264,17 @@ class Net:
             finally:
                 client.close()
 
-        keep(f"connections at {address} {port}", family, socket.SOCK_STREAM, (address, port),
-             lambda server: threading.Thread(target=serve, args=server.accept(), daemon=True).start(), self.lose)
+        def take(server):
+            try:
+                came = server.accept()
+            except ConnectionAbortedError:
+                # By accept(2) the connection that came was aborted before it was taken. A socket that is ended may say the same.
+                if standing(server, (address, port)) != (True, False):
+                    raise
+                return self.note("connection", f"port {port}, gone before it was taken")
+            threading.Thread(target=serve, args=came, daemon=True).start()
+
+        keep(f"connections at {address} {port}", family, socket.SOCK_STREAM, (address, port), take, self.lose)
 
     def packets(self, family, address):
         def count_one(server):
@@ -1006,12 +1025,11 @@ class Stand(mac_net.Record):
                 return looks[-1]
             time.sleep(0.5)
 
-    def bombs(self, name, holds):
+    def bombs(self, name, holds, bomb=gzip.compress(bytes(17 << 20))):
         """S-702: 24 KB that hold 17 MB each. One look cannot tell what stays from what WebKit has not let go of yet, but only
         what stays grows with their number: so five of them, then twenty more, each time until the memory stands still.
         A message with a card takes memory by itself, so first come as many of the same weight that are no archive at all.
         The app has to be started by `counting`."""
-        bomb = gzip.compress(bytes(17 << 20))
         pids = self.mine()
         marks, blocks, peaks, came = [], [], [], True
         for what, count in (("broken", 25), ("bomb", 5), ("bomb", 20)):
@@ -1049,11 +1067,13 @@ class Stand(mac_net.Record):
         code = self.plugin_now()
         if code.count(KEEPS[0]) != 1:
             raise Failed("the plugin unpacks a card somewhere else now")
-        started = self.page("hot", code=code.replace(KEEPS[0], "".join(KEEPS) + KEPT[which]))
+        bomb = gzip.compress(bytes(17 << 20), mtime=secrets.randbelow(2**31) + 1)  # its time is in the first nine bytes, twelve letters
+        keeps = KEEPS[1].replace("OF THIS ROW", base64.b64encode(bomb[:9]).decode()).replace("HOW", KEPT[which])
+        started = self.page("hot", code=code.replace(KEEPS[0], KEEPS[0] + keeps))
         if started != {"started": True}:
             raise Failed(f"the plugin did not start: {started}")
         self.lives(plain_card(self.tag("kept")))
-        self.bombs(f"S-702 bombs kept on purpose, {which}: {says}", holds)
+        self.bombs(f"S-702 bombs kept on purpose, {which}: {says}", holds, bomb)
         self.shut()
 
     def feed(self):

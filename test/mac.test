@@ -1022,6 +1022,32 @@ class Listeners(unittest.TestCase):
         self.give(b"short")
         self.until(self.refused.is_set)
 
+    def test_who_hangs_up_before_being_taken_came_and_the_listener_stays(self):
+        net, hung = self.card.net, []
+
+        def accept(server):
+            if not hung:
+                hung.append(server)
+                raise ConnectionAbortedError(53, "Software caused connection abort")
+            return socket.socket.accept(server)
+        self.stand.socket.socket.accept = accept
+        since = time.time()
+        self.stand.Net.listen(net, socket.AF_INET, "127.0.0.1", self.port)
+        self.until(lambda: net.since(since))
+        self.assertEqual(net.since(since), [f"connection port {self.port}, gone before it was taken"])
+        since = time.time()
+        with socket.create_connection(("127.0.0.1", self.port)):
+            self.until(lambda: net.since(since))  # the next one is taken
+        self.assertEqual(net.lost(since), [])
+        # The same word from a socket that is closed is a loss.
+        self.shut = True
+        self.refused.clear()
+        hung[0].close()
+        with contextlib.suppress(OSError), socket.create_connection(("127.0.0.1", self.port), timeout=1):
+            pass
+        self.until(self.refused.is_set)
+        self.assertEqual(net.lost(time.time()), [f"the listener of connections at 127.0.0.1 {self.port} is away"])
+
     def test_a_name_of_an_earlier_try_counts_in_a_later_one(self):
         runs = []
 

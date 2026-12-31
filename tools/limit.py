@@ -38,8 +38,8 @@ def main(limit, *command):
     finally:
         try:
             os.killpg(process.pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass  # it ended by itself
+        except (ProcessLookupError, PermissionError):
+            pass  # it ended by itself; macOS says the second while the dead one is not collected yet
 
 
 if __name__ == "__main__":

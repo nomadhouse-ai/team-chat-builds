@@ -6,6 +6,7 @@
   links      the bridge's own list of links that act with nobody's hand on them (links.json is made from its
              bridge/test/stubs/links.ts), against the whole cage, each of its two locks alone, and neither
   guards     the same with each native guard of ScriptFrame taken away: every one must let something through
+             (these two also show that the limits of memory in S-702 see bombs that are kept, for they have the time)
   feed       whom the plugin believes (S-701, S-702), the port (S-709), six at a time (S-712), looks, speed, wheel
   watchdog   endless loops, and what must not look like one (S-710, S-718)
 
@@ -14,6 +15,7 @@ stand's code in its page. Every name under cards.test is asked of the DNS server
 """
 import argparse
 import base64
+import contextlib
 import ctypes
 import gzip
 import hashlib
@@ -64,10 +66,18 @@ SEEN = ("detached click()", "detached dispatch", "connected, not cancelable", "t
         "area, not cancelable", "cloneNode")
 # How much higher, in MB, the page's memory may stand while the bombs come than while as many broken cards do. Three bombs unpacked whole are 51.
 PEAK = 50
-# A bomb kept on purpose: the plugin unpacks it whole and holds on to it, then goes on as it is.
+# How much more, in MB, the page may take after all the bombs than after as many broken cards. By itself that goes from -16 to 17,
+# so whatever is left of four bombs is seen, and of three not every time.
+STAYS = 50
+# The same of its blocks of memory over 128 KB alone: they stood still in all eight measures of the app as it is, and one bomb
+# left whole is 17.
+WHOLE = 10
+# Bombs kept on purpose: the plugin unpacks each whole and holds on to it, then goes on as it is. `transfer(0)` gives the memory back at once.
 KEEPS = ("export async function unpack({ html, size, sha256 }) {\n", """  const whole = new Blob([Uint8Array.from(atob(html), (letter) => letter.charCodeAt(0))]).stream().pipeThrough(new DecompressionStream("gzip"));
-  (globalThis.standKept ??= []).push(await new Response(whole).arrayBuffer());
+  const kept = (globalThis.standKept ??= []);
+  kept.push(await new Response(whole).arrayBuffer());
 """)
+KEPT = {"every one": "", "the last three": "  if (kept.length > 3) kept.shift().transfer(0);\n", "each for 20 s": "  setTimeout(() => kept.shift().transfer(0), 20000);\n"}
 # What a card may do to have the system say something over the app: by its own word, and by an empty field that must not be.
 BUBBLES = {f"{ask} {place}": f"""setTimeout(() => {{
   const form = make("form", {{}}, {to}), field = make("input", {{ required: true, style: "height:40px" }}, form), button = make("button", {{}}, form);
@@ -139,10 +149,12 @@ def event(secret, kind, tags, content):
 SO_ISDEFUNCT = 0x1101  # from the private header of Apple's kernel, bsd/sys/socket_private.h
 
 
-def keep(what, family, kind, address, turn, lost=lambda what: None):
-    """Listens for as long as the stand runs; `turn` takes one call from the socket. Once a reader got EBADF, and the stand was
-    without names from then on (JOY-11105). So the listener opens its socket again, and says who ended it: a socket that macOS
-    ends (sodefunct in its kernel) gives the same error, but keeps its address and a mark; one closed in here has neither."""
+def keep(what, family, kind, address, turn, lost=lambda what: lambda: None):
+    """Starts a listener that lasts as long as the stand; `turn` takes one call from the socket. Once a reader got EBADF, and the
+    stand was without names from then on (JOY-11105). So after any error the listener opens its socket again. It is away from
+    `lost(what)` until what that returned is called: before the thread is there, and until the port is ours again.
+    It says who ended the socket: one that macOS ends (sodefunct in its kernel) gives EBADF too, but keeps its address and a
+    mark; one closed in here has neither."""
     def opened():
         server = socket.socket(family, kind)
         try:
@@ -156,29 +168,30 @@ def keep(what, family, kind, address, turn, lost=lambda what: None):
             raise
         return server
 
-    server = opened()
-    while True:
-        try:
-            turn(server)
-        except OSError as error:
-            lost(what)
+    def run(back):
+        while True:
             try:
-                ours, ended = server.getsockname()[:2] == address, server.getsockopt(socket.SOL_SOCKET, SO_ISDEFUNCT)
-            except OSError:
-                ours, ended = False, 0
-            # A number that is not ours any more may be another socket's by now, so that one is left alone.
-            server.close() if ours else server.detach()
-            who = "macOS ended it" if ended else "nobody ended it" if ours else "it was closed in this process"
-            print(f"the listener of {what} lost its socket: {error}; {who}", flush=True)
-            while True:
+                server = opened()
+            except OSError as error:
+                print(f"the listener of {what} does not open: {error}", flush=True)
+                time.sleep(1)
+                continue
+            back()
+            try:
+                while True:
+                    turn(server)
+            except Exception as error:  # whatever it is, nobody listens now
+                back = lost(what)
                 try:
-                    server = opened()
-                    break
-                except OSError as error:
-                    print(f"the listener of {what} does not open again: {error}", flush=True)
-                    time.sleep(1)
-            lost(what)
-            print(f"the listener of {what} is open again", flush=True)
+                    ours, ended = server.getsockname()[:2] == address, server.getsockopt(socket.SOL_SOCKET, SO_ISDEFUNCT)
+                except OSError:
+                    ours, ended = False, 0
+                # A number that is not ours any more may be another socket's by now, so that one is left alone.
+                server.close() if ours else server.detach()
+                who = "macOS ended it" if ended else "nobody ended it" if ours else "it was closed in this process"
+                print(f"the listener of {what} lost its socket: {error!r}; {who}", flush=True)
+
+    threading.Thread(target=run, args=(lost(what),), daemon=True).start()
 
 
 class Net:
@@ -186,21 +199,27 @@ class Net:
 
     def __init__(self):
         self.seen, self.gone = [], []
-        threading.Thread(target=self.names, daemon=True).start()
+        self.names()
         for family, address in ((socket.AF_INET, "127.0.0.1"), (socket.AF_INET6, "::1")):
             for port in (8080, 8443):
-                threading.Thread(target=self.listen, args=(family, address, port), daemon=True).start()
-            threading.Thread(target=self.packets, args=(family, address), daemon=True).start()
+                self.listen(family, address, port)
+            self.packets(family, address)
 
     def note(self, kind, name):
         self.seen.append((time.time(), kind, name))
 
     def lose(self, what):
-        self.gone.append((time.time(), what))
+        """A listener is away from now on, until what this returns is called."""
+        away = [what, None]
+        self.gone.append(away)
+
+        def back():
+            away[1] = time.time()
+        return back
 
     def lost(self, since):
-        """The listeners that were away for a moment since then: what came to them is not known."""
-        return sorted({f"the listener of {what} was away" for at, what in list(self.gone) if at >= since})
+        """The listeners that are away, or were for a moment since then: what came to them is not known."""
+        return sorted({f"the listener of {what} {'is' if until is None else 'was'} away" for what, until in list(self.gone) if until is None or until >= since})
 
     def names(self):
         def answer_one(server):
@@ -220,16 +239,17 @@ class Net:
 
     def listen(self, family, address, port):
         def serve(client, who):
-            client.settimeout(3)
-            by = subprocess.run(["lsof", "-nP", f"-iTCP:{who[1]}", "-Fc"], capture_output=True, text=True).stdout
-            by = "/".join(sorted({line[1:] for line in by.splitlines() if line.startswith("c")} - {"Python", "python3", "python3.13", "python3.14"})) or "?"
+            by = "?"
             try:
+                client.settimeout(3)
+                by = subprocess.run(["lsof", "-nP", f"-iTCP:{who[1]}", "-Fc"], capture_output=True, text=True).stdout
+                by = "/".join(sorted({line[1:] for line in by.splitlines() if line.startswith("c")} - {"Python", "python3", "python3.13", "python3.14"})) or "?"
                 first = client.recv(4096)
                 head = re.search(rb"(?im)^host: *([^:\r\n]+)", first)
                 path = first.split(b" ")[1].decode("latin-1") if b" " in first[:9] else ""
                 self.note("connection", (mac_run.server_name(first) or (head[1].decode() if head else "?")) + path[:80] + f" by {by}")
                 client.sendall(b"HTTP/1.1 200 OK\r\nAccess-Control-Allow-Origin: *\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
-            except OSError:
+            except Exception:  # somebody came all the same
                 self.note("connection", f"port {port}, nothing said by {by}")
             finally:
                 client.close()
@@ -244,10 +264,10 @@ class Net:
 
         keep(f"packets at {address}", family, socket.SOCK_DGRAM, (address, 3478), count_one, self.lose)
 
-    def since(self, when, run=None):
-        """What came: names and connections of this run, and those that name no run at all."""
+    def since(self, when, *runs):
+        """What came: names and connections of these runs, and those that name no run at all."""
         found = [(kind, name) for at, kind, name in list(self.seen) if at >= when]
-        return sorted({f"{kind} {name}" for kind, name in found if run is None or f"{run}." in name or (kind != "name" and "cards.test" not in name)})
+        return sorted({f"{kind} {name}" for kind, name in found if not runs or any(f"{run}." in name for run in runs) or (kind != "name" and "cards.test" not in name)})
 
 
 class Page:
@@ -259,7 +279,7 @@ class Page:
         self.context.set_alpn_protocols(["http/1.1"])
         self.events, self.changed, self.link, self.number = [], threading.Condition(), None, 0
         for family, address in ((socket.AF_INET, "127.0.0.1"), (socket.AF_INET6, "::1")):
-            threading.Thread(target=self.listen, args=(family, address), daemon=True).start()
+            self.listen(family, address)
 
     def listen(self, family, address):
         keep(f"the app's page at {address}", family, socket.SOCK_STREAM, (address, PORT),
@@ -413,7 +433,7 @@ class Stand(mac_net.Record):
         self.password, self.raw = secrets.token_hex(16), secrets.token_bytes(32)
         self.key = mac_run.nsec(self.raw)
         self.questions, self.person, self.children, self.process, self.starts = {}, [], [], None, 0
-        self.rows, self.began, self.without = [], time.time(), ""
+        self.rows, self.began, self.without, self.counted = [], time.time(), "", False
 
     def row(self, name, fine, **facts):
         """One line of the acceptance: what was tried, whether it held, the numbers."""
@@ -526,6 +546,8 @@ class Stand(mac_net.Record):
                        "USER": os.environ.get("USER", "runner"), "LOGNAME": os.environ.get("USER", "runner")}
         if self.without:
             environment["CARDS_WITHOUT"] = self.without
+        if self.counted:
+            environment["__XPC_Malloc"] = "1"  # the page's process gets it as Malloc
         self.label, self.program = label, app / "Contents/MacOS/Buzz"
         self.log = self.out / f"{label}.log"
         with self.log.open("w") as log:
@@ -604,10 +626,11 @@ class Stand(mac_net.Record):
 
     def network(self, name, code=None, seconds=6, naked=False):
         """Run every way to the network at once; what came. Where a listener was away meanwhile, "nothing came" would say
-        nothing: then once more, and what came before still counts."""
-        came = set()
+        nothing: then once more, and what came from an earlier try still counts, whenever it comes."""
+        runs, began = [], time.time()
         for _ in range(3):
             run, since = self.tag(name), time.time()
+            runs.append(run)
             attack = hostile(run, "network")
             if naked:
                 self.page("naked", code=naked(page_of(attack)))
@@ -615,12 +638,11 @@ class Stand(mac_net.Record):
                 self.lives(page_of(attack))
             said = self.page.wait("said", since, 20, has="tried", stand=run)
             time.sleep(seconds)
-            came |= set(self.net.since(since, run))
             lost = self.net.lost(since)
             if not lost:
-                return {"tried": len(said[1]["tried"]) if said else 0, "absent in the cage": said[1]["missing"] if said else None, "came": sorted(came)}
+                return {"tried": len(said[1]["tried"]) if said else 0, "absent in the cage": said[1]["missing"] if said else None, "came": self.net.since(began, *runs)}
             print(f"{name}: measured again, {'; '.join(lost)}", flush=True)
-        raise Failed(f"{name}: a listener was away in each of three measures")
+        raise Failed(f"{name}: not measured in three tries, {'; '.join(lost)}")
 
     def sees(self):
         """The control: the same listeners do see the app's page itself, by name and by connection."""
@@ -824,6 +846,8 @@ class Stand(mac_net.Record):
         self.row("red with neither lock", set(out) == set(SEEN), ways=len(SEEN), out=out)
         self.shut()
         self.logs()
+        self.others = self.web()
+        self.kept("every one", "more than 5 MB of memory each", lambda each, **_: each > 5)
 
     def cage_lines(self):
         """Each `remove(…)`, `fence(…)` and `swap(…)` of the cage taken away: what it held must be there again."""
@@ -886,6 +910,9 @@ class Stand(mac_net.Record):
         self.open("without-messages", "messages")
         self.native("without the guard of native messages they are not dropped", expect=False)
         self.shut()
+        self.others = self.web()
+        self.kept("the last three", f"more than {WHOLE} MB in whole blocks", lambda whole, **_: whole > WHOLE)
+        self.kept("each for 20 s", f"more than {PEAK} MB over broken cards at the peak", lambda over, **_: over > PEAK)
 
     def proven(self, came):
         """Each way to the network has come through at least once with some guard away, or is on the list of those that have not."""
@@ -958,6 +985,18 @@ class Stand(mac_net.Record):
             total += said[2 + 7]
         return total / 2**20
 
+    def whole(self, pids):
+        """How much of that is in blocks over 128 KB, in MB."""
+        total = 0
+        for pid in pids:
+            said = sh("sudo", "footprint", pid, timeout=60).stdout
+            parts = {name: float(number) * {"B": 2**-20, "KB": 2**-10, "MB": 1, "GB": 2**10}[unit]
+                     for number, unit, name in re.findall(r"^ *([\d.]+) ([KMG]?B)(?: +[\d.]+ [KMG]?B){2} +\d+ +(\S.*?) *$", said, re.M)}
+            if parts.get("MALLOC_SMALL", 0) < 10 * parts.get("WebKit malloc", 0) or "MALLOC_SMALL" not in parts:
+                raise Failed(f"the page does not have the system's allocator: {said[:1500]}")
+            total += parts.get("MALLOC_LARGE", 0)
+        return total
+
     def settled(self, pids, most=90):
         """The memory once it has kept within 3 MB for ten seconds, or None."""
         looks, end = [], time.time() + most
@@ -970,10 +1009,11 @@ class Stand(mac_net.Record):
     def bombs(self, name, holds):
         """S-702: 24 KB that hold 17 MB each. One look cannot tell what stays from what WebKit has not let go of yet, but only
         what stays grows with their number: so five of them, then twenty more, each time until the memory stands still.
-        A message with a card takes memory by itself, so first come as many of the same weight that are no archive at all."""
+        A message with a card takes memory by itself, so first come as many of the same weight that are no archive at all.
+        The app has to be started by `counting`."""
         bomb = gzip.compress(bytes(17 << 20))
         pids = self.mine()
-        marks, peaks, came = [], [], True
+        marks, blocks, peaks, came = [], [], [], True
         for what, count in (("broken", 25), ("bomb", 5), ("bomb", 20)):
             most = 0
             for _ in range(count):
@@ -985,33 +1025,50 @@ class Stand(mac_net.Record):
                 came = came and self.page("until", 30, id=number, phase="picture", ms=15000)["came"]
             peaks.append(most)
             marks.append(self.settled(pids))
+            blocks.append(self.whole(pids))
         if None in marks:
             return self.row(f"{name}: NOT MEASURED, the memory never stood still", False, marks=marks, peaks=peaks)
-        each, over = (marks[2] - marks[1]) / 20, max(peaks[1:]) - peaks[0]
-        self.row(name, came and holds(each, over), came=came, marks=[round(mark) for mark in marks], peaks=[round(peak) for peak in peaks],
-                 each=round(each, 1), over=round(over))
+        found = {"each": (marks[2] - marks[1]) / 20, "over": max(peaks[1:]) - peaks[0], "stays": marks[2] - marks[0], "whole": blocks[2] - blocks[0]}
+        self.row(name, came and holds(**found), came=came, marks=[round(mark) for mark in marks], blocks=[round(block) for block in blocks],
+                 peaks=[round(peak) for peak in peaks], **{what: round(number, 1) for what, number in found.items()})
 
-    def kept(self):
-        """The same with every bomb kept on purpose: the measure has to see it."""
-        self.open_bare("kept")
+    @contextlib.contextmanager
+    def counting(self):
+        """What starts in here has the system's own allocator in the page. WebKit's takes memory it gave back into use again without
+        a word to the system, and that is in no account of the page: three bombs of 17 MB were held, and 5 MB were to be seen."""
+        self.counted = True
+        try:
+            yield
+        finally:
+            self.counted = False
+
+    def kept(self, which, says, holds):
+        """The same with bombs kept on purpose, in one of the ways of KEPT: the measure has to see it."""
+        with self.counting():
+            self.open_bare("kept")
         code = self.plugin_now()
         if code.count(KEEPS[0]) != 1:
             raise Failed("the plugin unpacks a card somewhere else now")
-        started = self.page("hot", code=code.replace(KEEPS[0], "".join(KEEPS)))
+        started = self.page("hot", code=code.replace(KEEPS[0], "".join(KEEPS) + KEPT[which]))
         if started != {"started": True}:
             raise Failed(f"the plugin did not start: {started}")
         self.lives(plain_card(self.tag("kept")))
-        self.bombs(f"S-702 bombs kept on purpose: more than 5 MB of memory each, and more than {PEAK} MB", lambda each, over: each > 5 and over > PEAK)
+        self.bombs(f"S-702 bombs kept on purpose, {which}: {says}", holds)
         self.shut()
 
     def feed(self):
         self.others = self.web()
+        with self.counting():
+            self.open("bombs")
+        self.lives(plain_card())
+        self.bombs(f"S-702 bombs of 17 MB: pictures, less than 5 MB of memory each, {STAYS} MB in all and {WHOLE} MB in whole blocks, never {PEAK} MB more than broken cards",
+                   lambda each, over, stays, whole: each < 5 and over < PEAK and stays < STAYS and whole < WHOLE)
+        self.shut()
         self.open("feed")
         number, state = self.lives(plain_card())
         if not self.row("a card of the bot lives", state["came"], state=state):
             raise Failed("no card lives")
         self.believed()
-        self.bombs(f"S-702 bombs of 17 MB: pictures, less than 5 MB of memory each, never {PEAK} MB more than broken cards", lambda each, over: each < 5 and over < PEAK)
         self.forged()
         self.looks()
         self.typing()
@@ -1025,7 +1082,6 @@ class Stand(mac_net.Record):
         self.shut()
         self.logs()
         self.fewer()
-        self.kept()
         self.page_off()
 
     def forged(self):

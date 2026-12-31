@@ -8,16 +8,22 @@ import base64
 import ipaddress
 import contextlib
 import hashlib
+import io
 import json
 import os
 import plistlib
 import re
 import shutil
+import socket
 import ssl
 import subprocess
 import sys
 import tempfile
+import threading
+import time
+import types
 import unittest
+import unittest.mock
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -868,6 +874,236 @@ class Workflow(unittest.TestCase):
         self.assertEqual(len(skipped), 15)
         self.assertIn("Resume waits for the restarted request, then drains restored rows one turn at a time", skipped)
         self.assertLess(job.index("-t 'nomadhub:'"), job.index("mac.py apply "))
+
+
+class Listeners(unittest.TestCase):
+    """The stand of live cards: a window in which a listener was away never counts as one in which nothing came (JOY-11105)."""
+
+    def setUp(self):
+        import stand
+        self.stand, test = stand, self
+        self.broken, self.refused = None, threading.Event()  # what the next read says; that the port was asked for in vain
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as free:
+            free.bind(("127.0.0.1", 0))
+            self.port = free.getsockname()[1]
+        self.shut = False
+
+        class Door(socket.socket):
+            def bind(self, address):
+                if test.shut:
+                    test.refused.set()
+                    raise OSError(48, "Address already in use")
+                super().bind(address)
+
+            def recvfrom(self, size):
+                got = super().recvfrom(size)
+                if test.broken:
+                    raise test.broken
+                return got
+
+        class Names(stand.Net):
+            """The listener of names alone; the others take ports of this machine."""
+            listen = packets = lambda *_: None
+
+        class Page:
+            """A page in which every card asks for a name at once."""
+            def __call__(self, what, *_, code="", **more):
+                if code:
+                    test.ask(test.card.run)
+                return {"history": 0, "address": "a", "phase": "lives", "picture": False, "box": {"left": 0, "top": 0}}
+
+            wait = lambda *_, **more: (0, {"tried": ["x"] * 33, "missing": []})
+            find = lambda *_: []
+
+        class Card(stand.Stand):
+            def __init__(self):
+                self.net, self.page, self.held, self.run = Names(), Page(), {}, None
+
+            def tag(self, name):
+                self.run = super().tag(name)
+                test.before(self.run)
+                return self.run
+
+            def lives(self, html, **more):
+                test.ask(self.run)
+                return 1, {}
+
+            def said(self, mode, which=None, **more):
+                return 1, None, {"waits": True, "stand": "x"}
+
+            def move(self, what, *_):
+                if what == "return":
+                    test.ask("run")
+
+            def row(self, name, fine, **facts):
+                self.held[name] = bool(fine)
+
+            windows, corner = lambda self: 0, lambda self: (0, 0)
+
+        quick = types.SimpleNamespace(**{**vars(time), "sleep": lambda seconds: time.sleep(seconds / 20)})
+        sockets = types.SimpleNamespace(**{**vars(socket), "socket": Door})
+        for name, value in (("DNS_PORT", self.port), ("time", quick), ("socket", sockets)):
+            patched = unittest.mock.patch.object(stand, name, value)
+            patched.start()
+            self.addCleanup(patched.stop)
+        said = contextlib.redirect_stdout(io.StringIO())
+        said.__enter__()
+        self.addCleanup(said.__exit__, None, None, None)
+        self.before = lambda run: None
+        self.card = Card()
+        self.until(lambda: self.came("first"))
+
+    def until(self, true, seconds=10):
+        end = time.time() + seconds
+        while not true():
+            self.assertLess(time.time(), end, "it never came to that")
+            time.sleep(0.01)
+
+    def give(self, data):
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as client:
+            client.sendto(data, ("127.0.0.1", self.port))
+
+    def ask(self, run):
+        labels = f"fetch.{run}.cards.test".split(".")
+        self.give(b"\0\1\1\0\0\1\0\0\0\0\0\0" + b"".join(bytes([len(one)]) + one.encode() for one in labels) + b"\0\0\1\0\1")
+
+    def came(self, run):
+        self.ask(run)
+        time.sleep(0.05)
+        return self.card.net.since(0, run)
+
+    def lose(self, error=OSError(9, "Bad file descriptor")):
+        """The listener loses its socket, and the port is taken until back()."""
+        self.refused.clear()
+        self.shut, self.broken = True, error
+        self.give(b"any")
+        self.until(self.refused.is_set)
+        self.broken = None
+
+    def back(self):
+        self.shut = False
+        self.until(lambda: self.came("back"))
+
+    def test_what_comes_is_seen(self):
+        self.assertEqual(self.card.network("full")["came"], [f"name fetch.{self.card.run}.cards.test"])
+        _, bad = self.card.leave(["location"])
+        self.assertEqual(bad, [])  # nothing asked for a name there
+        self.assertEqual(self.card.net.lost(0) and self.card.net.lost(time.time()), [])
+
+    def test_away_for_longer_than_every_window_nothing_is_said_to_be_quiet(self):
+        self.lose()
+        with self.assertRaisesRegex(self.stand.Failed, "names"):
+            self.card.network("full")
+        with self.assertRaisesRegex(self.stand.Failed, "names"):
+            self.card.press_links({"a link": ""})
+        rows, bad = self.card.leave(["location"])
+        self.assertEqual((bad, rows["location"]["came"]), (["location"], ["the listener of names is away"]))
+        self.card.held.clear()
+        self.card.enter()
+        self.assertEqual((len(self.card.held), any(self.card.held.values())), (6, False))
+        self.back()
+        since = time.time()
+        self.assertEqual(self.card.net.lost(since), [])
+        self.assertEqual(self.card.net.lost(0), ["the listener of names was away"])
+        self.assertTrue(self.card.network("full")["came"])
+
+    def test_away_from_the_start_it_is_away_as_well(self):
+        self.shut = True
+        net = type(self.card.net)()
+        self.assertEqual(net.lost(time.time()), ["the listener of names is away"])
+
+    def test_any_error_of_a_listener_is_a_loss(self):
+        for error in (IndexError("index out of range"), RuntimeError("can't start new thread")):
+            self.lose(error)
+            self.assertEqual(self.card.net.lost(time.time()), ["the listener of names is away"])
+            self.back()
+        self.shut = True
+        self.refused.clear()
+        self.give(b"short")
+        self.until(self.refused.is_set)
+
+    def test_who_hangs_up_before_being_taken_came_and_the_listener_stays(self):
+        net, hung = self.card.net, []
+
+        def accept(server):
+            if not hung:
+                hung.append(server)
+                raise ConnectionAbortedError(53, "Software caused connection abort")
+            return socket.socket.accept(server)
+        self.stand.socket.socket.accept = accept
+        since = time.time()
+        self.stand.Net.listen(net, socket.AF_INET, "127.0.0.1", self.port)
+        self.until(lambda: net.since(since))
+        self.assertEqual(net.since(since), [f"connection port {self.port}, gone before it was taken"])
+        since = time.time()
+        with socket.create_connection(("127.0.0.1", self.port)):
+            self.until(lambda: net.since(since))  # the next one is taken
+        self.assertEqual(net.lost(since), [])
+        # The same word from a socket that is closed is a loss.
+        self.shut = True
+        self.refused.clear()
+        hung[0].close()
+        with contextlib.suppress(OSError), socket.create_connection(("127.0.0.1", self.port), timeout=1):
+            pass
+        self.until(self.refused.is_set)
+        self.assertEqual(net.lost(time.time()), [f"the listener of connections at 127.0.0.1 {self.port} is away"])
+
+    def test_a_name_of_an_earlier_try_counts_in_a_later_one(self):
+        runs = []
+
+        def before(run):
+            runs.append(run)
+            if len(runs) == 1:
+                self.lose()
+            else:
+                self.back()
+                self.ask(runs[0])
+        self.before = before
+        self.assertEqual(self.card.network("full")["came"], sorted(f"name fetch.{run}.cards.test" for run in runs))
+
+
+class Limit(Temp):
+    """tools/limit.py: a stuck command ends in minutes and says where it stood."""
+
+    def setUp(self):
+        super().setUp()
+        # `sample` is macOS's own: this one says only which process it was asked about.
+        (self.tmp / "sample").write_text("#!/bin/sh\necho \"stack of $1\"\n")
+        (self.tmp / "sample").chmod(0o755)
+
+    def limited(self, seconds, *command):
+        env = {**os.environ, "PATH": f"{self.tmp}:{os.environ['PATH']}"}
+        return subprocess.run(
+            [sys.executable, str(ROOT / "tools/limit.py"), str(seconds), *command], capture_output=True, text=True, env=env,
+        )
+
+    def test_a_command_that_ends_keeps_its_code_and_its_words(self):
+        for code in (0, 7):
+            result = self.limited(60, "sh", "-c", f"echo said; exit {code}")
+            self.assertEqual((result.returncode, result.stdout), (code, "said\n"), result.stderr)
+
+    def test_a_stuck_command_shows_its_stacks_and_is_stopped_with_all_it_started(self):
+        result = self.limited(1, "sh", "-c", f"sleep 600 & echo $! > {self.tmp}/child; wait")
+        child = (self.tmp / "child").read_text().strip()
+        self.assertEqual(result.returncode, 124, result.stderr)
+        self.assertIn("::error::stuck: not done in 1 s", result.stdout)
+        self.assertIn(f"stack of {child}\n", result.stdout)
+        state = subprocess.run(["ps", "-o", "stat=", "-p", child], capture_output=True, text=True).stdout.strip()
+        self.assertIn(state[:1], ("", "Z"))  # gone, or dead and not yet collected
+
+    def test_a_command_that_ends_while_its_stacks_are_taken_is_stuck_all_the_same(self):
+        (self.tmp / "sample").write_text("#!/bin/sh\necho \"stack of $1\"\nsleep 2\n")
+        result = self.limited(1, "sleep", "1.5")
+        self.assertEqual((result.returncode, result.stderr), (124, ""))
+
+    def test_every_test_of_the_patched_code_has_the_limit(self):
+        step = WORKFLOW.read_text().partition("- name: Tests of the patched code")[2].partition("\n  mac-build:")[0]
+        self.assertIn('python3 "$GITHUB_WORKSPACE/tools/limit.py" 900 "$@" || code=$?', step)
+        commands = re.sub(r"\\\n\s*", "", step).splitlines()
+        tests = [line.strip() for line in commands if "cargo test" in line]
+        self.assertEqual(len(tests), 4)
+        for line in tests:
+            self.assertTrue(line.startswith("limited "), line)
 
 
 class Trial(unittest.TestCase):

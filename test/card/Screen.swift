@@ -4,7 +4,7 @@ import WebKit
 /// The screen of the card: what the app draws around it, what stands over it, and what the app is told of it. The
 /// touches are made here (Finger.swift); those of a hand are in PHONE.md.
 extension Runner {
-  static let screen = ["bubble", "no-bubble", "over", "early", "answers", "name", "line", "busy-death", "once", "unbegun", "late", "typing", "pickers"] + wants.keys.map { "menus \($0)" }
+  static let screen = ["bubble", "no-bubble", "over", "early", "answers", "name", "line", "busy-death", "once", "unbegun", "late", "live-before-pong", "live-then-loop", "typing", "pickers"] + wants.keys.map { "menus \($0)" }
 
   func look(_ what: String) async {
     UIViewController.watch
@@ -25,6 +25,8 @@ extension Runner {
     case "once": await once()
     case "unbegun": await unbegun()
     case "late": await late()
+    case "live-before-pong": await liveBeforePong()
+    case "live-then-loop": await liveThenLoop()
     case "typing": await typing()
     case "pickers": for (kind, field) in pickers { await picker(kind, field) }
     default:
@@ -77,7 +79,7 @@ extension Runner {
   private func early() async {
     var all: [[String]] = []
     for pause in [0, 0.1, 0.3] {
-      guard let card = open("<p>a</p>") else { return say(["way": "early", "state": "refused"]) }
+      guard let card = open("<p>a</p>") else { return say(["way": "early", "state": "refused", "reason": refusal ?? "none"]) }
       if pause > 0 { await Self.pause(pause) }
       all.append(await left(after: card))
     }
@@ -86,8 +88,12 @@ extension Runner {
 
   /// The app is told `true` when the card is there, and once; another card at once after "Готово" is not there.
   private func answers() async {
-    var told: [String: [Bool]] = [:], there: [String: Bool] = [:]
-    func open(_ name: String, _ html: String) -> Card? { self.open(html) { told[name, default: []].append($0) } }
+    var told: [String: [Bool]] = [:], there: [String: Bool] = [:], reasons: [String: String] = [:]
+    func open(_ name: String, _ html: String) -> Card? {
+      let card = self.open(html) { told[name, default: []].append($0) }
+      if let refusal { reasons[name] = refusal }
+      return card
+    }
     func look(_ name: String, _ card: Card?) async {
       await Self.pause(1.5)
       there[name] = card?.viewIfLoaded?.window != nil
@@ -100,13 +106,13 @@ extension Runner {
     await look("at once after", open("at once after", "<p>c</p>"))
     if let card = parent.presentedViewController?.children.first as? Card { await shut(card) }
     await look("too long", open("too long", String(repeating: "a", count: 128 * 1024 + 1)))
-    say(["way": "answers", "state": "closed", "before it was there": early, "told": told, "there": there])
+    say(["way": "answers", "state": "closed", "before it was there": early, "told": told, "there": there, "reasons": reasons])
     while parent.presentedViewController != nil { parent.dismiss(animated: false); await Self.pause(0.05) }
   }
 
   /// The name of the sender is somebody's text too.
   private func name() async {
-    guard let card = open("<p>a</p>", bot: "Helper \u{202E}enoD\u{2028}\u{7}\n\u{2066}" + String(repeating: "x", count: 60)) else { return say(["way": "name", "state": "refused"]) }
+    guard let card = open("<p>a</p>", bot: "Helper \u{202E}enoD\u{2028}\u{7}\n\u{2066}" + String(repeating: "x", count: 60)) else { return say(["way": "name", "state": "refused", "reason": refusal ?? "none"]) }
     say(["way": "name", "state": "closed", "title": card.title ?? "none", "left": await left(after: card)])
   }
 
@@ -182,12 +188,15 @@ extension Runner {
   /// WebKit did not start in time, so this card has done nothing: it may be opened again.
   private func unbegun() async {
     let html = "<p>a</p><!--unbegun-->"
-    guard let card = open(html, same: true) else { return say(["way": "unbegun", "state": "refused"]) }
+    guard let card = open(html, same: true) else { return say(["way": "unbegun", "state": "refused", "reason": refusal ?? "none"]) }
     guard await wait(card, past: "opening", for: "unbegun") != nil else { return }
-    let (word, pages) = (card.word, card.opened)
+    let (word, pages, unanswered, asked, answered) = (card.word, card.opened, card.unansweredSteps, card.askedSteps, card.answeredSteps)
     await shut(card)
     let next = open(html, same: true)
-    say(["way": "unbegun", "state": word, "opened": pages, "again": next != nil])
+    var fact: [String: Any] = ["way": "unbegun", "state": word, "opened": pages, "again": next != nil,
+      "unanswered": unanswered, "asked": asked, "answered": answered]
+    if let refusal { fact["reason"] = refusal }
+    say(fact)
     if let next { await shut(next) }
   }
 
@@ -196,7 +205,7 @@ extension Runner {
   private func late() async {
     for _ in 1...5 {
       let html = Self.another("<p>a</p>")
-      guard let card = open(html, same: true) else { return say(["way": "late", "state": "refused"]) }
+      guard let card = open(html, same: true) else { return say(["way": "late", "state": "refused", "reason": refusal ?? "none"]) }
       var pid = process(card)
       while pid < 2, card.word == "opening" { await Self.pause(0.002); pid = process(card) }
       if pid > 1 { kill(pid, SIGSTOP) }
@@ -209,14 +218,117 @@ extension Runner {
       await Self.pause(3)
       kill(pid, SIGCONT)
       guard await wait(card, past: "opening", for: "late") != nil else { return }
-      let (word, pages) = (card.word, card.opened)
+      let (word, pages, loaded, unanswered, asked, answered) = (
+        card.word, card.opened, card.loadedPage, card.unansweredSteps, card.askedSteps, card.answeredSteps)
       await shut(card)
       let next = open(html, same: true)
-      say(["way": "late", "state": word, "pages": pages, "again": next != nil])
+      var fact: [String: Any] = [
+        "way": "late", "state": word, "pages": pages, "again": next != nil,
+        "loaded": loaded, "unanswered": unanswered, "asked": asked, "answered": answered,
+      ]
+      if let refusal { fact["reason"] = refusal }
+      say(fact)
       if let next { await shut(next) }
       return
     }
     say(["failed": "late", "reason": "WebKit was never caught before its first page"])
+  }
+
+  /// A slow start whose first answer is "live" with no newer pong, closed at that moment: it is not a silent card.
+  private func liveBeforePong() async {
+    let html = Self.another(card("""
+      const send=MessagePort.prototype.postMessage;
+      MessagePort.prototype.postMessage=function(m){
+        if(m?.type==='ready'){window.go=()=>send.call(this,m);return}
+        if(m?.type==='pong')return;
+        return send.call(this,m);
+      };
+      """))
+    for attempt in 1...5 {
+      guard let card = open(html, same: true) else { return say(["way": "live-before-pong", "state": "refused", "reason": refusal ?? "none"]) }
+      let start = CACurrentMediaTime()
+      while card.word == "opening", !card.loadedPage || card.unansweredSteps < 2.4 || card.askedSteps == 0 {
+        if CACurrentMediaTime() - start >= 60 {
+          await shut(card)
+          return say(["failed": "live-before-pong", "reason": "the card never reached two unanswered seconds"])
+        }
+        await Self.pause(0.02)
+      }
+      if card.word == "silent", card.opened == 0, card.unansweredSteps > 10 {
+        await shut(card)
+        if attempt < 5 { say(["late": "live-before-pong", "took": Int((CACurrentMediaTime() - start) * 1000)]) }
+        continue
+      }
+      let before = card.unansweredSteps
+      var sent = 0
+      while card.word == "opening", sent == 0, let web = card.web {
+        if CACurrentMediaTime() - start >= 60 {
+          await shut(card)
+          return say(["failed": "live-before-pong", "reason": "the card never got ready to speak"])
+        }
+        sent = await inner(web, "typeof go==='function'?(go(),1):0")
+        if sent == 0 { await Self.pause(0.05) }
+      }
+      guard await wait(card, past: "opening", for: "live-before-pong") != nil else { return }
+      let (word, pages, loaded, unanswered, asked, answered) = (
+        card.word, card.opened, card.loadedPage, card.unansweredSteps, card.askedSteps, card.answeredSteps)
+      await shut(card)
+      let next = open(html, same: true)
+      var fact: [String: Any] = [
+        "way": "live-before-pong", "state": word, "pages": pages, "again": next != nil,
+        "loaded": loaded, "before": before, "unanswered": unanswered, "asked": asked, "answered": answered,
+      ]
+      if let refusal { fact["reason"] = refusal }
+      say(fact)
+      if let next { await shut(next) }
+      return
+    }
+    say(["failed": "live-before-pong", "reason": "WebKit did not start a page in 5 tries"])
+  }
+
+  /// Saying "live" once (or again and again) without answering a ping must still leave the card remembered as silent,
+  /// both when the app gives it up and when a person closes it after two silent seconds.
+  private func liveThenLoop() async {
+    let silentPong = "const send=MessagePort.prototype.postMessage;MessagePort.prototype.postMessage=function(m){if(m?.type==='pong')return;return send.call(this,m)};"
+    let loops = Self.another(card(silentPong)), cut = Self.another(card(silentPong))
+    let repeats = Self.another(card("""
+      const send=MessagePort.prototype.postMessage;
+      MessagePort.prototype.postMessage=function(m){
+        if(m?.type==='pong')return;
+        send.call(this,m);
+        if(m?.type==='ready'&&!window.again){window.again=setInterval(()=>send.call(this,{type:'ready'}),200)}
+      };
+      """))
+    var before: [String: String] = [:], ended: [String: String] = [:], answered: [String: Int] = [:], again: [String: Bool] = [:], reasons: [String: String] = [:]
+    var cutUnanswered = 0.0
+    for (name, html) in [("loops", loops), ("cut", cut), ("repeats", repeats)] {
+      guard let (card, _, _) = await begun(html, for: "live-then-loop", same: true) else { return }
+      let pid = process(card)
+      before[name] = card.word
+      if name != "repeats", card.word == "live", let web = card.web {
+        _ = await inner(web, "setTimeout(()=>{for(;;);},0);1")
+      }
+      if name == "cut" {
+        let start = CACurrentMediaTime()
+        while card.word == "live", card.unansweredSteps <= 2, CACurrentMediaTime() - start < 30 { await Self.pause(0.01) }
+        cutUnanswered = card.unansweredSteps
+      } else {
+        guard await wait(card, past: "live", for: "live-then-loop") != nil else {
+          if name != "repeats", pid > 1 { kill(pid, SIGKILL) }
+          return
+        }
+      }
+      ended[name] = card.word
+      answered[name] = card.answeredSteps
+      await shut(card)
+      if name != "repeats", pid > 1 { kill(pid, SIGKILL) }
+      let next = open(html, same: true)
+      again[name] = next != nil
+      reasons[name] = refusal ?? "none"
+      if let next { await shut(next) }
+    }
+    say(["way": "live-then-loop", "state": "closed", "before": before, "ended": ended, "cut unanswered": cutUnanswered,
+      "answered": answered, "again": again, "reasons": reasons])
   }
 
   /// A window of the system takes the first press on "Готово", so a card must not open the next by itself; two fields that

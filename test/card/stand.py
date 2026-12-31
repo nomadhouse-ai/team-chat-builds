@@ -138,22 +138,37 @@ def changed(text, edits):
 
 def copies(text, changes):
     """Every copy under a class name of its own, and the list by which the app finds them: {file: text}."""
-    files, table = {"NomadHubCard.swift": text}, ['  "card": opener(NomadHubCard.open, { NomadHubCard.shown }),']
+    files, table = {"NomadHubCard.swift": text}, ['  "card": opener(NomadHubCard.open, { NomadHubCard.shown }, NomadHubCard.refusal),']
     for number, (name, edits) in enumerate(changes.items()):
         own = f"NomadHubCard{number}"
         files[f"{own}.swift"] = re.sub(r"\bNomadHubCard\b", own, changed(text, edits))
-        table.append(f"  {json.dumps(name)}: opener({own}.open, {{ {own}.shown }}),")
-    # Only an extension in the same file can read the card's private count of unanswered steps.
+        table.append(f"  {json.dumps(name)}: opener({own}.open, {{ {own}.shown }}, {own}.refusal),")
+    # Only an extension in the same file can read the card's private counters and silent set.
     for file in files:
         files[file] += f"\nextension {Path(file).stem}: Card {{\n" + (
-            '  var word: String { "\\(state)" }\n  var unansweredSteps: Double { unanswered }\n  func touch() { touched = true }\n}\n')
+            '  var word: String { "\\(state)" }\n'
+            '  var unansweredSteps: Double { unanswered }\n'
+            '  var askedSteps: Int { asked }\n'
+            '  var answeredSteps: Int { answered }\n'
+            '  var loadedPage: Bool { loaded }\n'
+            '  func touch() { touched = true }\n'
+            '  static func refusal(_ html: String, over parent: UIViewController) -> String {\n'
+            '    if shown != nil { return "shown" }\n'
+            '    if html.utf8.count > 128 * 1024 { return "too long" }\n'
+            '    if silent.contains(html.hashValue) { return "silent" }\n'
+            '    var top = parent\n'
+            '    while let next = top.presentedViewController { top = next }\n'
+            '    return top.isBeingDismissed ? "dismissing" : "not presented"\n'
+            '  }\n'
+            '}\n')
     files["Copies.swift"] = "\n".join([
-        "import UIKit", "typealias Opener = @MainActor (String, String, Bool, UIViewController, @escaping (Bool) -> Void) -> Card?",
+        "import UIKit", "typealias Opener = @MainActor (String, String, Bool, UIViewController, @escaping (Bool) -> Void) -> (card: Card?, reason: String?)",
         "@MainActor func opener(_ open: @escaping @MainActor (String, String, Bool, UIViewController, @escaping (Bool) -> Void) -> Void,",
-        "  _ shown: @escaping @MainActor () -> Card?) -> Opener { { html, bot, dark, parent, answer in",
+        "  _ shown: @escaping @MainActor () -> Card?, _ why: @escaping @MainActor (String, UIViewController) -> String) -> Opener {",
+        "  { html, bot, dark, parent, answer in",
         "    var refused = false",
         "    open(html, bot, dark, parent) { refused = !$0; answer($0) }",
-        "    return refused ? nil : shown() } }",
+        "    return refused ? (nil, why(html, parent)) : (shown(), nil) } }",
         "@MainActor let copies: [String: Opener] = [", *table, "]", ""])
     return files
 
@@ -175,7 +190,8 @@ def judge(lines, names):
         for hit in line.get("hits", []):
             wrong.append((hit.split(" ")[0], f"{way}: {hit}"))
         if state == "refused":
-            wrong.append(("stand", f"{way}: refused"))
+            why = f" ({line['reason']})" if line.get("reason") else ""
+            wrong.append(("stand", f"{way}: refused{why}"))
         if state not in line.get("ends", [state]):
             when = f" after {line['opened']} pages, {line['took']} ms to open, {line['unanswered']:.1f} s unanswered, a process at {line['process']} ms" if "unanswered" in line else ""
             wrong.append(("ended", f"{way}: {state}{when}, expected {' or '.join(line['ends'])}"))
@@ -210,7 +226,8 @@ REST = {
     "early": lambda l: not l["left"],
     "answers": lambda l: l["before it was there"] is False and l["told"] == {
         "first": [True], "beside the first": [False], "at once after": [l["there"]["at once after"]], "too long": [False]}
-        and l["there"]["first"] and not l["there"]["beside the first"] and not l["there"]["too long"],
+        and l["there"]["first"] and not l["there"]["beside the first"] and not l["there"]["too long"]
+        and l["reasons"].get("beside the first") == "shown" and l["reasons"].get("too long") == "too long",
     "name": lambda l: l["title"] == ("Helper enoD" + "x" * 60)[:40] and not l["left"],
     # the last rows are the card's own, white; the line is above them, where the page does not take it along
     "line": lambda l: l["state"] == "live" and l["scrolled"] == 250 and l["still"] == l["moved"] and l["moved"][-1] > 250
@@ -223,6 +240,15 @@ REST = {
     "unbegun": lambda l: (l["state"], l["opened"], l["again"]) == ("silent", 0, True),
     # WebKit began at the end of the card's ten seconds and needs three more: the card is not to blame
     "late": lambda l: (l["state"], l["pages"], l["again"]) == ("live", 2, True),
+    # a card that says "live" after two seconds without a newer pong is not silent when closed at once
+    "live-before-pong": lambda l: (l["state"], l["pages"], l["answered"], l["again"]) == ("live", 2, 0, True)
+        and l["loaded"] and l["before"] > 2 and l["asked"] > 0 and l["unanswered"] <= 2,
+    # saying "live" once, or again and again, without a pong does not keep a silent card from being remembered
+    "live-then-loop": lambda l: l["before"] == {"loops": "live", "cut": "live", "repeats": "live"}
+        and l["ended"] == {"loops": "silent", "cut": "live", "repeats": "silent"}
+        and l["cut unanswered"] > 2 and l["answered"] == {"loops": 0, "cut": 0, "repeats": 0}
+        and l["again"] == {"loops": False, "cut": False, "repeats": False}
+        and l["reasons"] == {"loops": "silent", "cut": "silent", "repeats": "silent"},
     # one touch, then the card asks again and again: one window comes, and after it neither the next nor the keyboard
     **{f"menus {kind}": calm for kind in WANTS},
     "typing": lambda l: (l["state"], l["before"], l["after"], l["at"], l["left"]) == ("live", True, True, 17, []),
@@ -231,7 +257,7 @@ REST = {
     "color": twice("ColorPicker"),
     "many": twice("NavigationController"),
 }
-SCREEN = ("no-bubble", "over", "early", "answers", "name", "line", "busy-death", "once", "late", "typing")
+SCREEN = ("no-bubble", "over", "early", "answers", "name", "line", "busy-death", "once", "late", "live-before-pong", "live-then-loop", "typing")
 MENUS = [f"menus {kind}" for kind in WANTS]
 FIELDS = ("select", "date", "color", "many")  # the group "pickers"
 

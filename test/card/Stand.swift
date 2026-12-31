@@ -36,6 +36,9 @@ final class StandScene: UIResponder, UIWindowSceneDelegate {
   var web: WKWebView? { get }
   var opened: Int { get }
   var unansweredSteps: Double { get }
+  var askedSteps: Int { get }
+  var answeredSteps: Int { get }
+  var loadedPage: Bool { get }
   func done()
   func touch()
 }
@@ -113,6 +116,7 @@ struct Job: Decodable {
   static let proxy: UInt16 = 46_000 // where the copies whose proxy is watched look for it
   let parent: UIViewController
   private(set) var tried = 0, bad = 0 // of the attacks on the card: a person cannot read a hundred lines
+  private(set) var refusal: String?
   private var began: Double? // seconds until WebKit had a process for the card that opens
   private let listeners = Listeners()
   private var ports: (web: UInt16, udp: UInt16)?
@@ -155,7 +159,9 @@ struct Job: Decodable {
 
   /// Each time another card, for one that stopped answering does not open again; `same` is for the text as it is.
   func open(_ html: String, bot: String = "Bot", dark: Bool = true, same: Bool = false, answer: @escaping (Bool) -> Void = { _ in }) -> Card? {
-    copies[job.copy]!(same ? html : Self.another(html), bot, dark, parent, answer)
+    let one = copies[job.copy]!(same ? html : Self.another(html), bot, dark, parent, answer)
+    refusal = one.reason
+    return one.card
   }
   static func another(_ html: String) -> String { made += 1; return "\(html)<!--\(made)-->" }
   private static var made = 0
@@ -195,7 +201,7 @@ struct Job: Decodable {
     for attempt in 1...tries {
       guard let card = open(html, dark: dark, same: same) else {
         bad += 1
-        say(["way": way, "state": "refused"])
+        say(["way": way, "state": "refused", "reason": refusal ?? "none"])
         return nil
       }
       guard let result = await wait(card, past: "opening", for: way, dies: dies) else { return nil }
@@ -212,8 +218,9 @@ struct Job: Decodable {
   func live(_ html: String, for way: String, dark: Bool = true) async -> (card: Card, took: Double)? {
     guard let one = await begun(html, for: way, dark: dark) else { return nil }
     if one.card.word == "live" { return (one.card, one.took) }
+    let word = one.card.word
     await shut(one.card)
-    say(["way": way, "state": "refused"])
+    say(["way": way, "state": "refused", "reason": word])
     return nil
   }
   // private, and only here: the stand has to know whom to stop

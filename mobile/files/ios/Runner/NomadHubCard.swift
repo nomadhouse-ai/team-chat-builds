@@ -211,7 +211,7 @@ final class NomadHubCard: UIViewController, WKNavigationDelegate, WKUIDelegate, 
     if pong > answered { (answered, unanswered) = (pong, 0) }
     guard word == "live", state == .opening else { return }
     guard opened == 2 else { return end(.broken) } // a delegate nobody asked
-    state = .live
+    (state, unanswered) = (.live, 0) // the card just spoke; a slow start before the first pong is not silence
     contentUnavailableConfiguration = nil
     web?.alpha = 1
   }

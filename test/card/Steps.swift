@@ -76,7 +76,8 @@ final class Steps: UIViewController {
   /// card was there, and in the minute after it was closed. A process that goes on in its loop is one whole core.
   private func watch(_ html: String, on copy: String = "card", same: Bool = false) async {
     let before = await cores(3)
-    guard let card = copies[copy]!(same ? html : Runner.another(html), "Card stand", false, self, { _ in }) else { return say(["state": "refused"]) }
+    let one = copies[copy]!(same ? html : Runner.another(html), "Card stand", false, self, { _ in })
+    guard let card = one.card else { return say(["state": "refused", "reason": one.reason ?? "none"]) }
     var states: [String] = [], after: [Double] = []
     let start = CACurrentMediaTime()
     while card.word != "closed", presentedViewController != nil {

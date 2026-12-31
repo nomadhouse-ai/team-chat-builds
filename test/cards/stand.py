@@ -136,11 +136,56 @@ def event(secret, kind, tags, content):
 
 # --- who came ------------------------------------------------------------------------------------------------
 
+SO_ISDEFUNCT = 0x1101  # from the private header of Apple's kernel, bsd/sys/socket_private.h
+
+
+def keep(what, family, kind, address, turn, lost=lambda what: None):
+    """Listens for as long as the stand runs; `turn` takes one call from the socket. Once a reader got EBADF, and the stand was
+    without names from then on (JOY-11105). So the listener opens its socket again, and says who ended it: a socket that macOS
+    ends (sodefunct in its kernel) gives the same error, but keeps its address and a mark; one closed in here has neither."""
+    def opened():
+        server = socket.socket(family, kind)
+        try:
+            if kind == socket.SOCK_STREAM:
+                server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            server.bind(address)
+            if kind == socket.SOCK_STREAM:
+                server.listen(64)
+        except OSError:
+            server.close()
+            raise
+        return server
+
+    server = opened()
+    while True:
+        try:
+            turn(server)
+        except OSError as error:
+            lost(what)
+            try:
+                ours, ended = server.getsockname()[:2] == address, server.getsockopt(socket.SOL_SOCKET, SO_ISDEFUNCT)
+            except OSError:
+                ours, ended = False, 0
+            # A number that is not ours any more may be another socket's by now, so that one is left alone.
+            server.close() if ours else server.detach()
+            who = "macOS ended it" if ended else "nobody ended it" if ours else "it was closed in this process"
+            print(f"the listener of {what} lost its socket: {error}; {who}", flush=True)
+            while True:
+                try:
+                    server = opened()
+                    break
+                except OSError as error:
+                    print(f"the listener of {what} does not open again: {error}", flush=True)
+                    time.sleep(1)
+            lost(what)
+            print(f"the listener of {what} is open again", flush=True)
+
+
 class Net:
     """The network a card would reach: a DNS server for cards.test and listeners, which only write down who came."""
 
     def __init__(self):
-        self.seen = []
+        self.seen, self.gone = [], []
         threading.Thread(target=self.names, daemon=True).start()
         for family, address in ((socket.AF_INET, "127.0.0.1"), (socket.AF_INET6, "::1")):
             for port in (8080, 8443):
@@ -150,10 +195,15 @@ class Net:
     def note(self, kind, name):
         self.seen.append((time.time(), kind, name))
 
+    def lose(self, what):
+        self.gone.append((time.time(), what))
+
+    def lost(self, since):
+        """The listeners that were away for a moment since then: what came to them is not known."""
+        return sorted({f"the listener of {what} was away" for at, what in list(self.gone) if at >= since})
+
     def names(self):
-        server = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        server.bind(("127.0.0.1", DNS_PORT))
-        while True:
+        def answer_one(server):
             asked, client = server.recvfrom(4096)
             at, labels = 12, []
             while asked[at]:
@@ -166,12 +216,9 @@ class Net:
             answer = b"\xc0\x0c" + struct.pack(">HHIH", kind, 1, 0, len(address)) + address if address else b""
             server.sendto(asked[:2] + b"\x85\x80" + struct.pack(">HHHH", 1, bool(answer), 0, 0) + question + answer, client)
 
-    def listen(self, family, address, port):
-        server = socket.socket(family, socket.SOCK_STREAM)
-        server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        server.bind((address, port))
-        server.listen(64)
+        keep("names", socket.AF_INET, socket.SOCK_DGRAM, ("127.0.0.1", DNS_PORT), answer_one, self.lose)
 
+    def listen(self, family, address, port):
         def serve(client, who):
             client.settimeout(3)
             by = subprocess.run(["lsof", "-nP", f"-iTCP:{who[1]}", "-Fc"], capture_output=True, text=True).stdout
@@ -187,15 +234,15 @@ class Net:
             finally:
                 client.close()
 
-        while True:
-            threading.Thread(target=serve, args=server.accept(), daemon=True).start()
+        keep(f"connections at {address} {port}", family, socket.SOCK_STREAM, (address, port),
+             lambda server: threading.Thread(target=serve, args=server.accept(), daemon=True).start(), self.lose)
 
     def packets(self, family, address):
-        server = socket.socket(family, socket.SOCK_DGRAM)
-        server.bind((address, 3478))
-        while True:
+        def count_one(server):
             server.recvfrom(4096)
             self.note("packet", "stun")
+
+        keep(f"packets at {address}", family, socket.SOCK_DGRAM, (address, 3478), count_one, self.lose)
 
     def since(self, when, run=None):
         """What came: names and connections of this run, and those that name no run at all."""
@@ -215,12 +262,8 @@ class Page:
             threading.Thread(target=self.listen, args=(family, address), daemon=True).start()
 
     def listen(self, family, address):
-        server = socket.socket(family, socket.SOCK_STREAM)
-        server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        server.bind((address, PORT))
-        server.listen(8)
-        while True:
-            threading.Thread(target=self.serve, args=(server.accept()[0],), daemon=True).start()
+        keep(f"the app's page at {address}", family, socket.SOCK_STREAM, (address, PORT),
+             lambda server: threading.Thread(target=self.serve, args=(server.accept()[0],), daemon=True).start())
 
     def serve(self, client):
         try:
@@ -560,16 +603,24 @@ class Stand(mac_net.Record):
         return re.sub(r"[^a-z0-9]+", "-", f"{name}-{secrets.token_hex(3)}".lower())
 
     def network(self, name, code=None, seconds=6, naked=False):
-        """Run every way to the network at once; what came."""
-        run, since = self.tag(name), time.time()
-        attack = hostile(run, "network")
-        if naked:
-            self.page("naked", code=naked(page_of(attack)))
-        else:
-            self.lives(page_of(attack))
-        said = self.page.wait("said", since, 20, has="tried", stand=run)
-        time.sleep(seconds)
-        return {"tried": len(said[1]["tried"]) if said else 0, "absent in the cage": said[1]["missing"] if said else None, "came": self.net.since(since, run)}
+        """Run every way to the network at once; what came. Where a listener was away meanwhile, "nothing came" would say
+        nothing: then once more, and what came before still counts."""
+        came = set()
+        for _ in range(3):
+            run, since = self.tag(name), time.time()
+            attack = hostile(run, "network")
+            if naked:
+                self.page("naked", code=naked(page_of(attack)))
+            else:
+                self.lives(page_of(attack))
+            said = self.page.wait("said", since, 20, has="tried", stand=run)
+            time.sleep(seconds)
+            came |= set(self.net.since(since, run))
+            lost = self.net.lost(since)
+            if not lost:
+                return {"tried": len(said[1]["tried"]) if said else 0, "absent in the cage": said[1]["missing"] if said else None, "came": sorted(came)}
+            print(f"{name}: measured again, {'; '.join(lost)}", flush=True)
+        raise Failed(f"{name}: a listener was away in each of three measures")
 
     def sees(self):
         """The control: the same listeners do see the app's page itself, by name and by connection."""
@@ -639,7 +690,7 @@ class Stand(mac_net.Record):
             time.sleep(1.2)
             after = self.page("facts")
             state, run = self.page("state", id=number), None
-            came = [one for one in self.net.since(since) if "cards.test" in one]
+            came = [one for one in self.net.since(since) if "cards.test" in one] + self.net.lost(since)
             rows[which] = {"card": state["phase"] or "picture", "history": after["history"] - before["history"], "came": came,
                            "windows": self.windows() - windows, "said": said and said.get("error")}
             if came or after["address"] != before["address"] or rows[which]["windows"] or not (state["phase"] or state["picture"]):
@@ -664,7 +715,7 @@ class Stand(mac_net.Record):
             pressed = self.page.wait("said", since, 5, has="pressed", stand=said and said["stand"])
             self.move("return")
             time.sleep(2)
-            came = [one for one in self.net.since(since) if "cards.test" in one]
+            came = [one for one in self.net.since(since) if "cards.test" in one] + self.net.lost(since)
             self.row(f"S-707 a press, then Enter on a link in the focus ({which})", pressed and not came, pressed=bool(pressed), came=came, card=self.page("state", id=number)["phase"])
 
     def bubbles(self):
@@ -749,6 +800,8 @@ class Stand(mac_net.Record):
         time.sleep(4)
         said = {one["stand"]: one["info"] for _, one in self.page.find("said", since) if "info" in one}
         came = self.net.since(since)
+        if lost := self.net.lost(since):
+            raise Failed(f"what came from the links is not known: {'; '.join(lost)}")
         return [name for name, run in runs.items() if any(f"{run}." in one for one in came)], {name: said.get(run) for name, run in runs.items()}
 
     def links(self):
